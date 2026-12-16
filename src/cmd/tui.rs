@@ -1,0 +1,600 @@
+use std::env;
+use std::io::{self, IsTerminal, Read};
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use color_eyre::Result;
+use color_eyre::eyre::Context;
+
+use agent::command::{self, CustomCommand};
+use agent::tools::ToolRegistry;
+use config::project::{self, ProjectDecision, TrustAnswer, TrustMode, policy_grant};
+use config::{Config, TheodoreConfig, load_env_files, load_permissions};
+use lua::{InitFiles, Interaction, PackPlan, PackReport, PluginHost};
+use providers::model::{Model, ModelFamily, ModelTier};
+use storage::StateDir;
+use ui::{OpenSession, RunOutcome};
+
+use crate::cli::Cli;
+use crate::resume::{self, Resolved};
+use crate::setup;
+
+const CONFIG_FALLBACK_WARNING: &str = "config reload failed, using previous config";
+const MODEL_FALLBACK_WARNING: &str = "model resolution failed, keeping previous model";
+const POLICY_GRANT_NOTICE: &str = "folder trusted by trust.paths pattern";
+
+/// Backs the login picker when no model resolved; never builds a provider.
+fn placeholder_model() -> Model {
+    Model {
+        id: "placeholder".to_string(),
+        provider: Arc::from("placeholder"),
+        tier: ModelTier::Medium,
+        family: ModelFamily::Generic,
+        supports_tool_examples_override: None,
+        thinking_override: None,
+        supports_vision_override: None,
+        max_output_tokens: None,
+        turn_output_tokens: None,
+        context_window: 128_000,
+        thinking_fields: None,
+    }
+}
+
+/// One generation of the app: everything torn down and rebuilt on `/reload`.
+/// Dropping it joins the Lua thread via `PluginHost::drop`.
+struct Stack {
+    plugin_host: PluginHost,
+    config: Config,
+    commands: Vec<CustomCommand>,
+    model: Model,
+    needs_login: bool,
+}
+
+impl Stack {
+    fn timeouts(&self) -> providers::Timeouts {
+        providers::Timeouts::from(&self.config.provider)
+    }
+}
+
+/// Background teardown of the previous generation. `defer` keeps the slow
+/// drop (a Lua thread join, capped at 2s in `PluginHost::drop`) off the
+/// `/reload` hot path. Joining on replace and on drop covers every exit
+/// path, including `?` unwinds, so no VM is abandoned mid-shutdown and at
+/// most one teardown is ever in flight.
+#[derive(Default)]
+struct Teardown(Option<JoinHandle<()>>);
+
+impl Teardown {
+    fn defer(&mut self, work: impl FnOnce() + Send + 'static) {
+        self.join();
+        self.0 = Some(thread::spawn(work));
+    }
+
+    fn join(&mut self) {
+        if let Some(handle) = self.0.take()
+            && handle.join().is_err()
+        {
+            tracing::warn!("background teardown panicked");
+        }
+    }
+}
+
+impl Drop for Teardown {
+    fn drop(&mut self) {
+        self.join();
+    }
+}
+
+fn discover_commands(disable: bool, cwd: &Path) -> Vec<CustomCommand> {
+    if disable {
+        return Vec::new();
+    }
+    command::discover_commands(cwd)
+}
+
+fn load_config(
+    plugin_host: &PluginHost,
+    cli: &Cli,
+    init_files: InitFiles,
+    theodore_config: &TheodoreConfig,
+    names: &super::KnownNames<'_>,
+    warnings: &mut Vec<String>,
+) -> Result<Config> {
+    let raw_config = plugin_host
+        .load_init_files(init_files, warnings)
+        .context("load init.lua files")?;
+
+    let mut config = raw_config
+        .unwrap_or_default()
+        .into_config(&names(plugin_host)?)
+        .context("invalid config")?;
+    config.permissions = load_permissions(theodore_config);
+
+    if cli.yolo || config.always_yolo {
+        config.permissions.yolo = true;
+    }
+    cli.apply_tool_flags(&mut config.agent)?;
+    // A turn cap would cut an interactive session short, so
+    // `Cli::check_run_path_flags` already refused it outside `-p` and SDK mode.
+    config.agent.max_turns = cli.max_turns;
+    config.validate()?;
+    Ok(config)
+}
+
+fn config_or_fallback(
+    loaded: Result<Config>,
+    fallback: Option<Config>,
+    warnings: &mut Vec<String>,
+) -> Result<Config> {
+    match (loaded, fallback) {
+        (Ok(config), _) => Ok(config),
+        (Err(e), Some(last_good)) => {
+            warnings.push(format!("{CONFIG_FALLBACK_WARNING}: {e:#}"));
+            Ok(last_good)
+        }
+        (Err(e), None) => Err(e),
+    }
+}
+/// What every generation is built from, unchanged for the life of the process.
+struct Launch<'a> {
+    cli: &'a Cli,
+    cwd: &'a Path,
+    storage: &'a StateDir,
+    interaction: Interaction,
+}
+
+/// The one construction path for a generation: first startup passes
+/// `fallback: None` (fail-fast); `/reload` passes the last-good config and
+/// model so a broken config reopens the UI with a warning instead of exiting.
+async fn build_stack(
+    launch: &Launch<'_>,
+    trust: &ProjectDecision,
+    fallback: Option<(Config, Model)>,
+) -> Result<(Stack, Vec<String>)> {
+    let cli = launch.cli;
+    let mut plugin_host = PluginHost::start(
+        Arc::clone(ToolRegistry::global_arc()),
+        launch.interaction,
+        !cli.no_jit,
+    )
+    .context("initialize lua plugin host")?;
+
+    let (fallback_config, fallback_model) = fallback.unzip();
+    let (mut config, mut warnings) = super::load_plugins(
+        &mut plugin_host,
+        cli.no_plugins,
+        if fallback_model.is_some() {
+            super::BuiltinFailure::Warn
+        } else {
+            super::BuiltinFailure::Fatal
+        },
+        launch.interaction,
+        |host, names, warnings| {
+            warnings.extend(trust.warning.clone());
+            let loaded = load_config(
+                host,
+                cli,
+                InitFiles::resolve(&trust.config, cli.no_plugins),
+                &trust.config,
+                names,
+                warnings,
+            );
+            config_or_fallback(loaded, fallback_config, warnings)
+        },
+    )
+    .await?;
+
+    let commands = discover_commands(cli.no_commands, launch.cwd);
+
+    setup::remember_thinking(&mut config.session_defaults, launch.storage);
+    let model_result =
+        setup::resolve_model(cli.model.as_deref(), &config.provider, launch.storage);
+    let (model, needs_login) = match (model_result, fallback_model) {
+        (Ok((m, warning)), _) => {
+            warnings.extend(warning);
+            (m, false)
+        }
+        (Err(e), Some(last_model)) => {
+            warnings.push(format!("{MODEL_FALLBACK_WARNING}: {e:#}"));
+            (last_model, false)
+        }
+        (Err(_), None) if !cli.print => {
+            (placeholder_model(), true)
+        }
+        (Err(e), None) => return Err(e),
+    };
+
+    Ok((
+        Stack {
+            plugin_host,
+            config,
+            commands,
+            model,
+            needs_login,
+        },
+        super::sanitize_warnings(&warnings),
+    ))
+}
+
+/// The tab a run opens on. Which session that is lives in [`crate::resume`],
+/// and the only step left here is the TUI-only one: an explicit `--model` is a
+/// choice about the session being opened, and a session's own spec is what
+/// every later switch reads.
+fn open_tab(resolved: Resolved, model: &str, explicit_model: bool, cwd: &str) -> OpenSession {
+    let mut tab = resolved.into_session(model, cwd);
+    if explicit_model {
+        tab.session.set_model(model.to_owned());
+    }
+    tab
+}
+
+fn read_initial_prompt(cli_prompt: Option<String>) -> Result<Option<String>> {
+    match cli_prompt {
+        Some(p) => Ok(Some(p)),
+        None if !io::stdin().is_terminal() => {
+            let mut buf = String::new();
+            io::stdin().read_to_string(&mut buf).context("read stdin")?;
+            Ok(Some(buf))
+        }
+        None => Ok(None),
+    }
+}
+
+/// A project `.env` is loaded exactly once, when a folder that was not trusted
+/// becomes trusted. Every other rebuild must leave the process env alone.
+fn should_load_project_env(was_trusted: bool, now_trusted: bool) -> bool {
+    !was_trusted && now_trusted
+}
+
+/// Replaces a generation's stack. The only site in the binary that loads the
+/// project environment, because the ordering is the whole safety argument: the
+/// old plugin host's thread must be joined before `load_env_files` touches the
+/// process env, and the env must be in place before the new host reads config.
+async fn rebuild(
+    launch: &Launch<'_>,
+    mut stack: Stack,
+    teardown: &mut Teardown,
+    trust: &ProjectDecision,
+    was_trusted: bool,
+    pack: Option<PackPlan>,
+    fallback: Option<(Config, Model)>,
+) -> Result<(Stack, Vec<String>, Option<PackReport>)> {
+    // Shut the old host down first so nothing can repopulate the registry after
+    // the clear: its senders disconnect, the watchdog aborts in-flight
+    // callbacks, and only this thread issues loads.
+    stack.plugin_host.begin_shutdown();
+    ToolRegistry::global().clear_lua();
+
+    let load_env = should_load_project_env(was_trusted, trust.config.is_trusted());
+    // A package plan has to wait for the old revision leases to close, and an
+    // env load may not run beside a thread that can read the env; an ordinary
+    // reload does neither and drops the stack in the background.
+    if pack.is_some() || load_env {
+        teardown.join();
+        drop(stack);
+    } else {
+        teardown.defer(move || drop(stack));
+    }
+    let pack_report = match pack {
+        Some(plan) => Some(lua::apply_pack_plan(plan).await),
+        None => None,
+    };
+
+    if load_env {
+        // This calls `std::env::set_var`. On the startup grant path nothing
+        // long-lived exists yet, so the join above is the whole story. The only
+        // site that reaches it with threads alive is `/trust`, a rare explicit
+        // action, and only after the join: tokio's worker threads may still
+        // be parked.
+        load_env_files(&trust.config);
+    }
+
+    let (stack, warnings) = build_stack(launch, trust, fallback).await?;
+    Ok((stack, warnings, pack_report))
+}
+
+pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> {
+    let storage = StateDir::resolve().context("resolve data directory")?;
+    providers::model_registry::load(&storage);
+
+    let cwd = env::current_dir().unwrap_or_else(|_| ".".into());
+
+    // Only the interactive UI can answer an install confirmation or a trust
+    // prompt. The other modes refuse the install with its reason and skip
+    // untrusted project config with a warning, terminal or not.
+    let headless = cli.print || cli.is_sdk_mode();
+    let interaction = if headless {
+        Interaction::None
+    } else {
+        Interaction::Tty
+    };
+    // `--trust` answers the question up front, so it holds wherever Project runs.
+    // Without it the store is the only source of an answer this early.
+    let mode = if cli.trust {
+        TrustMode::Session
+    } else {
+        TrustMode::Consult
+    };
+    let mut trust = project::resolve(&storage, &cwd, mode);
+    load_env_files(&trust.config);
+    let mut teardown = Teardown::default();
+    let launch = Launch {
+        cli: &cli,
+        cwd: &cwd,
+        storage: &storage,
+        interaction,
+    };
+    let (mut stack, mut startup_warnings) = build_stack(&launch, &trust, None).await?;
+
+    // The card owns the terminal, so it is drawn before logging and
+    // the panic hook claim it, and while the process is still single-threaded.
+    // Every mode settles the question here, so a policy grant reaches `-p` and
+    // the SDK exactly as it reaches the UI; only the card is TUI-only.
+    let can_ask = !headless && io::stdin().is_terminal() && io::stderr().is_terminal();
+    // Declared before the early returns so a policy grant can name its pattern
+    // in the UI's first frame. A headless run returns before the UI exists and
+    // drops it; its grant is already visible through `project trust list`.
+    let mut notice = None;
+    let answer = match policy_grant(&trust.state, &stack.config.trust) {
+        Some(pattern) => {
+            notice = Some(format!("{POLICY_GRANT_NOTICE} {pattern}"));
+            Some(TrustAnswer::Trust)
+        }
+        // `prompt = false` silences the card only: a `paths` match is an
+        // answer given in advance, not a prompt.
+        None => trust
+            .state
+            .unanswered()
+            .filter(|_| can_ask && stack.config.trust.prompt)
+            .map(ui::ask_trust),
+    };
+    match answer {
+        Some(answer) => {
+            let was_trusted = trust.config.is_trusted();
+            trust = project::apply_answer(&storage, trust, answer);
+            if should_load_project_env(was_trusted, trust.config.is_trusted()) {
+                // The untrusted build's warnings describe a config this run no
+                // longer uses, and `build_stack` reports `trust.warning` itself.
+                (stack, startup_warnings, _) = rebuild(
+                    &launch,
+                    stack,
+                    &mut teardown,
+                    &trust,
+                    was_trusted,
+                    None,
+                    None,
+                )
+                .await?;
+            } else {
+                startup_warnings.extend(trust.warning.clone());
+            }
+        }
+        // A run that cannot ask says so instead of silently dropping the files.
+        None => startup_warnings.extend(trust.state.restricted_warning()),
+    }
+
+    setup::init_logging(&stack.config.storage, trust.config.config_root());
+    setup::install_panic_log_hook();
+    // Discovery runs before logging is initialized, so a package problem has
+    // no log to reach either. The TUI shows these in its first generation; a
+    // mode that never opens the UI has to report them here or a broken
+    // package fails in complete silence.
+    if cli.is_sdk_mode() || cli.print {
+        for warning in &startup_warnings
+        {
+            eprintln!("warning: {warning}");
+        }
+    }
+
+    // Resolved before the modes diverge, so `--print`, the SDK and the UI
+    // cannot pick different sessions, different ids or a different cwd to look
+    // in.
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let resolved = resume::resolve(&cli, &cwd_str, &storage)?;
+
+    if cli.is_sdk_mode() {
+        let prompt_slots = stack
+            .plugin_host
+            .event_handle()
+            .collect_prompt_slots(Some(resolved.id.as_str()))
+            .await;
+        let (resumed, claim) = resolved.into_resumed();
+        let timeouts = stack.timeouts();
+        let interrupt = crate::sdk_mode::run(crate::sdk_mode::SdkParams {
+            cli,
+            resumed,
+            claim,
+            model: stack.model,
+            config: stack.config.agent,
+            permissions_config: stack.config.permissions,
+            timeouts,
+            prompt_slots,
+            defaults: stack.config.session_defaults,
+            model_policy: Arc::new(stack.config.provider.model_policy.clone()),
+            plugin_rules: stack.plugin_host.plugin_rules(),
+            lua_handle: stack.plugin_host.event_handle(),
+            theodore_config: trust.config.clone(),
+        })
+        .await
+        .context("run sdk mode")?;
+        drop(stack.plugin_host);
+        teardown.join();
+        interrupt.exit_if_caught();
+        return Ok(());
+    }
+
+    if cli.print {
+        let (resumed, claim) = resolved.into_resumed();
+        let timeouts = stack.timeouts();
+        let background_wait = cli.background_wait();
+        let host_prompt = cli.host_prompt();
+        let interrupt = crate::print::run(crate::print::PrintParams {
+            model: stack.model,
+            prompt: cli.initial_prompt,
+            image_paths: cli.images,
+            format: cli.output_format,
+            verbose: cli.verbose,
+            config: stack.config.agent,
+            permissions_config: stack.config.permissions,
+            timeouts,
+            lua_handle: stack.plugin_host.event_handle(),
+            defaults: stack.config.session_defaults,
+            model_policy: Arc::new(stack.config.provider.model_policy.clone()),
+            plugin_rules: stack.plugin_host.plugin_rules(),
+            theodore_config: trust.config.clone(),
+            host_prompt,
+            resumed,
+            claim,
+            background_wait,
+        })
+        .await
+        .context("run print mode")?;
+        drop(stack.plugin_host);
+        teardown.join();
+        interrupt.exit_if_caught();
+        return Ok(());
+    }
+
+    let mut tabs = vec![open_tab(
+        resolved,
+        &stack.model.spec(),
+        cli.model.is_some(),
+        &cwd_str,
+    )];
+    let mut focused = 0;
+    let mut handed_over = Vec::new();
+    let mut warnings = startup_warnings;
+    let mut initial_prompt = read_initial_prompt(cli.initial_prompt.take())?;
+    let launch = Launch {
+        cli: &cli,
+        cwd: &cwd,
+        storage: &storage,
+        interaction,
+    };
+
+    loop {
+        for OpenSession { session, .. } in &mut tabs {
+            if session.messages().is_empty() {
+                stack.config.session_defaults.seed(&mut session.meta);
+            }
+        }
+
+        let outcome = ui::run(
+            ui::EventLoopParams {
+                // The startup default only (`--model`, then last-used, then
+                // config). It seeds `ModelSlots` and catches a session whose
+                // model will not resolve. Otherwise each tab runs on its own
+                // recorded spec.
+                model: stack.model.clone(),
+                needs_login: stack.needs_login,
+                commands: std::mem::take(&mut stack.commands),
+                sessions: std::mem::take(&mut tabs),
+                focused,
+                startup_warnings: std::mem::take(&mut warnings),
+                startup_notice: notice.take(),
+                startup_alert: legacy_notice.take(),
+                storage: storage.clone(),
+                config: stack.config.agent.clone(),
+                ui_config: stack.config.ui.clone(),
+                input_history_size: stack.config.storage.input_history_size,
+                max_log_bytes: stack.config.storage.max_log_bytes,
+                permissions: Arc::new(agent::permissions::PermissionManager::new(
+                    stack.config.permissions.clone(),
+                    cwd.clone(),
+                    trust.config.clone(),
+                    stack.plugin_host.plugin_rules(),
+                )),
+                timeouts: stack.timeouts(),
+                exit_on_done: cli.exit_on_done,
+                background_wait: cli.background_wait(),
+                lua_command_reader: stack.plugin_host.command_reader(),
+                keymap_reader: stack.plugin_host.keymap_reader(),
+                hint_reader: stack.plugin_host.hint_reader(),
+                input_rules_reader: stack.plugin_host.input_rules_reader(),
+                ui_action_rx: stack
+                    .plugin_host
+                    .take_ui_action_rx()
+                    .expect("the UI takes the plugin action queue once"),
+                ui_waker: stack.plugin_host.ui_waker(),
+                lua_event_handle: stack.plugin_host.event_handle(),
+                model_policy: Arc::new(stack.config.provider.model_policy.clone()),
+                trust: trust.state.clone(),
+                handed_over: std::mem::take(&mut handed_over),
+                host_prompt: cli.host_prompt(),
+            },
+            initial_prompt.take(),
+        )
+        .await
+        .context("run UI")?;
+
+        match outcome {
+            RunOutcome::Exit { session_id, code } => {
+                if let Some(session_id) = session_id {
+                    let argv0 = env::args_os().next().unwrap_or_default();
+                    eprintln!(
+                        "Resume session:\n\n  {} -r {session_id}",
+                        argv0.to_string_lossy()
+                    );
+                }
+                let started = Instant::now();
+                drop(stack);
+                let stack_ms = started.elapsed().as_millis() as u64;
+                teardown.join();
+                tracing::info!(
+                    stack_ms,
+                    teardown_ms = started.elapsed().as_millis() as u64 - stack_ms,
+                    "plugin host and teardown joined"
+                );
+                if code != 0 {
+                    std::process::exit(code);
+                }
+                return Ok(());
+            }
+            RunOutcome::Reload {
+                tabs: reloaded,
+                focused: f,
+                pack,
+                mailboxes,
+            } => {
+                // Held across the rebuild: a result no run drained yet lives
+                // only there.
+                handed_over = mailboxes;
+                let started = Instant::now();
+                let last_good = (stack.config.clone(), stack.model.clone());
+                let was_trusted = trust.config.is_trusted();
+                // Re-read the store: a `/trust` grant, or a `project trust add`
+                // run in another terminal, only takes effect from here.
+                trust = project::resolve(&storage, &cwd, mode);
+                let (new_stack, new_warnings, pack_report) = rebuild(
+                    &launch,
+                    stack,
+                    &mut teardown,
+                    &trust,
+                    was_trusted,
+                    pack,
+                    Some(last_good),
+                )
+                .await?;
+                tabs = reloaded;
+                if tabs.is_empty() {
+                    let replacement = Resolved::fresh(&storage);
+                    tabs.push(replacement.into_session(&new_stack.model.spec(), &cwd_str));
+                }
+                stack = new_stack;
+                if let Some(report) = pack_report {
+                    notice = report.changed().then(|| report.summary());
+                    warnings = super::sanitize_warnings(&report.failures);
+                }
+                warnings.extend(new_warnings);
+                focused = f.min(tabs.len() - 1);
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    tabs = tabs.len(),
+                    "reload: rebuilt plugins and config"
+                );
+            }
+        }
+    }
+}

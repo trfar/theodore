@@ -1,0 +1,83 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agent = { workspace = true }
+config = { workspace = true }
+highlight = { workspace = true }
+markdown = { workspace = true }
+providers = { workspace = true }
+lua = { workspace = true }
+storage = { workspace = true }
+ratatui = { workspace = true }
+ratatui-image = { workspace = true }
+crossterm = { workspace = true }
+color-eyre = { workspace = true }
+tracing = { workspace = true }
+syntect = { workspace = true }
+unicode-width = { workspace = true }
+unicode-segmentation = { workspace = true }
+serde_json = { workspace = true }
+arboard = { workspace = true }
+jiff = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+arc-swap = { workspace = true }
+getrandom = { workspace = true }
+image = { workspace = true, features = ["jpeg", "gif", "webp"] }
+base64 = { workspace = true }
+nucleo = { workspace = true }
+nucleo-matcher = { workspace = true }
+libc = { workspace = true }
+strum = { workspace = true }
+termini = { workspace = true }
+notify = { workspace = true }
+tempfile = { workspace = true }
+shell-words = { workspace = true }
+notify-rust = { workspace = true }
+
+[target.'cfg(not(target_os = "haiku"))'.dependencies]
+arboard = { workspace = true, features = ["wayland-data-control"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "splash"
+harness = false
+
+[[bench]]
+name = "wrap"
+harness = false
+
+[[bench]]
+name = "reflow"
+harness = false
+
+[[bench]]
+name = "input"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "streaming"
+harness = false
+required-features = ["bench"]
+
+[features]
+bench = []
+
+[lints]
+workspace = true

@@ -1,0 +1,9 @@
+nextest-version = { required = "0.9.98", recommended = "0.9.151" }
+
+[profile.default]
+fail-fast = false
+status-level = "slow"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci]
+test-threads = 64

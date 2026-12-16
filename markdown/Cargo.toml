@@ -1,0 +1,16 @@
+[package]
+name = "markdown"
+description = "Theme-free markdown parser and width-aware renderer shared by ui and the lua bridge."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+highlight = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }
+
+[lints]
+workspace = true

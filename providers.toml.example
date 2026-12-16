@@ -1,0 +1,112 @@
+# theodore providers
+# ------------------
+#
+# Copy this file to ~/.config/theodore/providers.toml and edit it.
+#
+# theodore has no built-in providers: every model you can use is declared here,
+# as a `[slug]` table. Anything that speaks the OpenAI chat-completions API
+# works, which covers Ollama, llama.cpp, vLLM, LM Studio, OpenAI, and most
+# gateways. A model is then addressed as `slug/model_id`, e.g. `ollama/qwen3`.
+#
+# Only `protocol = "openai"` is valid today. Unknown keys are rejected at parse
+# time, so a typo fails loudly instead of being silently ignored.
+
+# ---------------------------------------------------------------------------
+# A local model with Ollama
+# ---------------------------------------------------------------------------
+# Ollama exposes an OpenAI-compatible endpoint at /v1. It doesn't check the
+# key, but theodore always requires one, so any non-empty string works.
+[ollama]
+display_name = "Ollama"
+protocol = "openai"
+base_url = "http://localhost:11434/v1"
+api_key = "ollama"
+
+# The model used when you don't name one for this provider.
+default_model = "qwen3:32b"
+
+[[ollama.models]]
+# The model id exactly as the server lists it.
+id = "qwen3:32b"
+# weak / medium / strong. The `task` tool uses these to pick a model for a
+# subagent, so give your fast model `weak` and your best one `strong`.
+tier = "medium"
+context_window = 32768
+max_output_tokens = 8192
+supports_thinking = true
+supports_vision = false
+
+# A second, smaller model the agent can fall back to for cheap work.
+[[ollama.models]]
+id = "llama3.1:8b"
+tier = "weak"
+context_window = 16384
+max_output_tokens = 4096
+
+# ---------------------------------------------------------------------------
+# A local model with llama.cpp / vLLM / LM Studio
+# ---------------------------------------------------------------------------
+# Same shape, different port. llama.cpp's server listens on 8080, vLLM on 8000,
+# LM Studio on 1234. Point `base_url` at wherever yours serves /v1.
+# [local]
+# display_name = "Local server"
+# protocol = "openai"
+# base_url = "http://localhost:8080/v1"
+# api_key = "local"
+# default_model = "my-model"
+# [[local.models]]
+# id = "my-model"
+# tier = "medium"
+# context_window = 32768
+# max_output_tokens = 8192
+
+# ---------------------------------------------------------------------------
+# A cloud provider
+# ---------------------------------------------------------------------------
+# Prefer `api_key_env` over `api_key` so the secret stays out of this file:
+# theodore reads the named environment variable. (You can also run
+# `td auth login <slug>` and it stores the key for you.)
+# [openai]
+# display_name = "OpenAI"
+# protocol = "openai"
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# default_model = "gpt-4o"
+# [[openai.models]]
+# id = "gpt-4o"
+# tier = "strong"
+# context_window = 128000
+# max_output_tokens = 16384
+# supports_vision = true
+
+# ---------------------------------------------------------------------------
+# Field reference
+# ---------------------------------------------------------------------------
+#
+# Provider (`[slug]`):
+#   display_name           Shown in the UI. Defaults to the slug.
+#   protocol               Only "openai" is supported.
+#   base_url               Server root, including the /v1 suffix. Can be
+#                          overridden at runtime with <SLUG>_BASE_URL.
+#   api_key                Literal key. Fine for local servers (any value).
+#   api_key_env            Name of an env var holding the key. Takes priority
+#                          over a saved login. Defaults to <SLUG>_API_KEY.
+#   default_model          Model id used when none is specified.
+#   top_p                  Optional sampling override, in (0, 1].
+#   discover_models        true to list the server's models on startup instead
+#                          of relying on the [[slug.models]] rows below.
+#   supports_deferred_tools Set when the server needs tool calls deferred.
+#   [slug.headers]         Extra HTTP headers, e.g. a gateway token. Values
+#                          expand ${VAR} from the environment.
+#
+# Model ([[slug.models]]):
+#   id                     Model id as the server knows it. Required.
+#   tier                   weak / medium / strong (default medium).
+#   context_window         Tokens of context the model accepts.
+#   max_output_tokens      Max tokens the model returns per turn.
+#   supports_thinking      true if the model emits reasoning.
+#   supports_vision        true if it accepts images.
+#   supports_tool_examples false to omit tool-use examples from the prompt.
+#   like                   "<slug>/<model>" to inherit family, vision and tool
+#                          settings from another declared model, so a row only
+#                          needs to state what differs.

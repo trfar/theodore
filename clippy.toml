@@ -1,0 +1,6 @@
+disallowed-methods = [
+  { path = "uuid::Uuid::new_v4", reason = "use storage::id::ProjectId::generate (base58-encoded UUIDv7)", allow-invalid = true },
+  { path = "uuid::Uuid::new_v7", reason = "use storage::id::ProjectId::generate (base58-encoded UUIDv7)", allow-invalid = true },
+  { path = "uuid::Uuid::now_v7", reason = "use storage::id::ProjectId::generate (base58-encoded UUIDv7)", allow-invalid = true },
+  { path = "mlua::Thread::into_async", reason = "abandoned coroutines would drop their futures inside the GC; use Function::call_async (see AGENTS.md, Drop invariant)", allow-invalid = true },
+]

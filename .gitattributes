@@ -1,0 +1,4 @@
+# Keep embedded plugin sources LF so plugin output is
+# identical on Windows (core.autocrlf) and Unix.
+*.lua text eol=lf
+*.luau text eol=lf

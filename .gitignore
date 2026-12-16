@@ -1,0 +1,10 @@
+/target
+__pycache__/
+runs.csv
+/site/_build/
+/site/.bin/
+/.playwright-mcp/
+/result
+AGENTS.local.md
+*.snap.new
+*.pending-snap

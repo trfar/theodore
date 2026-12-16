@@ -1,0 +1,18 @@
+[package]
+name = "highlight"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+arc-swap = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+syntect = { workspace = true }
+tracing = { workspace = true }
+two-face = { workspace = true }
+
+[lints]
+workspace = true

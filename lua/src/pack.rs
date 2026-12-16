@@ -1,0 +1,1609 @@
+//! Discovery of external packages installed under the site directory.
+//!
+//! This is the manual half of the package model: directories a user cloned
+//! themselves, laid out the way Neovim lays packages out. Packages that project
+//! installs are resolved from recorded state instead, and never appear here.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pack::approvals::Entry;
+use storage::blocking;
+
+use crate::error::PluginError;
+use crate::loader::is_bundled;
+use crate::plugin_permissions::{
+    Permission, Requested, load_requested_permissions, requested_permissions_from_text,
+};
+
+const REVIEW_REVISION_LEN: usize = 12;
+const ACTIVE_DELETE_REFUSAL: &str = "package is active and was not removed";
+const OWNER_CONFLICT_FAILURE: &str = "package name conflicts with another owner";
+const DECLARED_DELETE_REFUSAL: &str = "still declared; remove it from theodore.pack.add first";
+const UPDATE_USAGE: &str = "/packupdate: name at most one package";
+const DELETE_USAGE: &str = "/packdel: name a package, or pass ++all";
+const PLUGIN_MANIFEST: &str = "plugin.toml";
+/// Sets a host apart from the permission names it is listed beside when a
+/// package still needs approving.
+const NET_HOST_LABEL: &str = "net host";
+/// How a reach of every host is listed beside the named ones.
+const ANY_HOST: &str = "*";
+const APPROVALS_FILE: &str = "pack-approvals.json";
+const REVIEW_PROMPT_HEADER: &str = "Apply these package changes?";
+const REVIEW_DELETE_LINE: &str = "remove";
+const UNAVAILABLE_OLD_REVISION: &str = "\n  previous revision unavailable";
+const REVOKE_APPROVAL_FAILURE: &str = "removed, but its approval could not be revoked";
+const SAVE_APPROVAL_FAILURE: &str = "updated, but its permission approval could not be saved";
+
+pub fn sanitize_message(message: &str) -> String {
+    message
+        .chars()
+        .map(|character| {
+            if character == '\n' || character == '\t' || !character.is_control() {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect()
+}
+
+/// The group name reserved for packages project installs itself. Manual discovery
+/// skips it, so one package can never be found twice, once from disk and once
+/// from recorded state, with the two disagreeing about its revision.
+///
+/// Re-exported rather than repeated: `project-pack` decides where it puts a
+/// checkout, and a second copy here that drifted would stop discovery skipping
+/// the directory it writes.
+pub use pack::paths::MANAGED_GROUP;
+
+/// `<data>/site`, the root Neovim would call a package path.
+pub fn site_dir() -> Result<PathBuf, std::io::Error> {
+    storage::paths::data_dir().map(|d| d.join("site"))
+}
+
+/// How a package reached the disk, which is what decides whose word grants its
+/// permissions.
+///
+/// This is a distinction the code needs and did not have. A manifest is written
+/// by whoever wrote the package. For a package the user placed by hand that is
+/// effectively the user, so the manifest is their own statement of intent. For
+/// a package project fetched it is a stranger, and letting the manifest grant
+/// itself permissions would make the request self-certifying: a later revision
+/// could add `run = true` and start subprocesses without anyone agreeing to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// The user put the files under `pack/<group>/`. Trusted like `init.lua`.
+    Manual,
+    /// Project cloned it from this source. The source is part of the approval key,
+    /// so re-pointing a name at another repository does not inherit its grants.
+    Fetched { src: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredPackage {
+    pub name: String,
+    /// Canonical package root. Resolved once, here, so the manifest, the
+    /// entrypoints, and every later `require` agree on one directory.
+    pub dir: PathBuf,
+    /// `start/` packages load at startup; `opt/` packages wait to be activated.
+    pub eager: bool,
+    /// What the package's manifest asks for. Never a grant on its own for a
+    /// fetched package; see `Origin`.
+    pub requested: Requested,
+    pub origin: Origin,
+    pub revision_guard: Option<Arc<pack::lock::Lock>>,
+}
+
+/// `pack-lock.json`, beside the user's configuration so it can be committed.
+///
+/// The config dir is where `init.lua` ran, so it is the directory whose
+/// `theodore.pack.add` declared these packages, and it keeps its lockfile rather
+/// than leaving it behind.
+pub fn lockfile_path() -> Option<PathBuf> {
+    storage::paths::config_dir()
+        .ok()
+        .map(|dir| dir.join("pack-lock.json"))
+}
+
+/// `pack-approvals.json`, in the state directory beside the checkouts.
+///
+/// Deliberately not beside the lockfile. A lockfile is meant to be committed,
+/// so a package set reproduces on another machine. An approval is the opposite
+/// kind of fact: one person's decision to trust one repository on one machine,
+/// which must not travel with a repository into someone else's checkout.
+pub fn approvals_path() -> Option<PathBuf> {
+    site_dir().ok().map(|dir| dir.join(APPROVALS_FILE))
+}
+
+/// Reads the approval store.
+///
+/// An unreadable store yields no approvals rather than a default-open one. The
+/// failure mode is then a package that loads with nothing granted, which is
+/// visible and recoverable, instead of one that loads with everything granted.
+pub fn read_approvals() -> pack::approvals::Approvals {
+    try_read_approvals().unwrap_or_default()
+}
+
+fn read_approvals_file(path: &Path) -> Option<pack::approvals::Approvals> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(pack::approvals::Approvals::default());
+        }
+        Err(error) => {
+            tracing::error!(
+                path = %path.display(),
+                %error,
+                "pack approval store could not be read; granting nothing"
+            );
+            return None;
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(approvals) => Some(approvals),
+        Err(e) => {
+            tracing::error!(
+                path = %path.display(),
+                error = %e,
+                "pack approval store is unreadable; granting nothing"
+            );
+            None
+        }
+    }
+}
+
+/// The approval store, or `None` when one exists but cannot be trusted.
+///
+/// Granting is the caller's decision to make: approving on top of a store that
+/// failed to parse would write back a file missing everyone else's entries.
+fn try_read_approvals() -> Option<pack::approvals::Approvals> {
+    match approvals_path() {
+        Some(path) => read_approvals_file(&path),
+        None => Some(pack::approvals::Approvals::default()),
+    }
+}
+
+/// Effective permissions for a package about to load.
+///
+/// The whole point of `Origin`: a fetched package's own manifest is a request,
+/// and a request is not a grant.
+pub fn effective_grant(
+    pkg: &DiscoveredPackage,
+) -> crate::plugin_permissions::PluginPermissions {
+    granted(pkg, &read_approvals())
+}
+
+/// The rule itself, with the store passed in.
+///
+/// Separated from the disk read so it can be tested against a store built in
+/// the test rather than against whatever the person running the tests happens
+/// to have approved.
+pub fn granted(
+    pkg: &DiscoveredPackage,
+    approvals: &pack::approvals::Approvals,
+) -> crate::plugin_permissions::PluginPermissions {
+    match &pkg.origin {
+        Origin::Manual => pkg.requested.clone().granted(),
+        Origin::Fetched { src } => {
+            let key = pack::approvals::ApprovalKey::new(pkg.name.clone(), src);
+            let approved = approvals.get(&key);
+            let permissions = crate::plugin_permissions::PluginPermissions::from_approved(
+                approved
+                    .map(Entry::permissions)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(String::as_str),
+            );
+            pkg.requested.intersect(&permissions)
+        }
+    }
+}
+
+/// Whether someone is there to answer. `Tty` is the TUI: it can confirm an
+/// install on the terminal before it starts, and its loop answers `theodore.ui`
+/// calls once it runs. `None` is `project -p`, the sdk and ACP.
+///
+/// An install runs downloaded code, so it is a trust decision. With nobody to
+/// ask we refuse it rather than assume consent. Lua also gets no UI sender
+/// then, so a UI call fails right away instead of waiting forever for a reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interaction {
+    Tty,
+    None,
+}
+
+impl Interaction {
+    fn confirm(self, prompt: &str) -> bool {
+        if self != Self::Tty || !io::stdin().is_terminal() {
+            return false;
+        }
+        eprint!("{} [y/N] ", sanitize_message(prompt));
+        let _ = io::stderr().flush();
+        let mut input = String::new();
+        io::stdin().read_line(&mut input).is_ok() && input.trim().eq_ignore_ascii_case("y")
+    }
+}
+
+/// What an install pass produced, and what it could not.
+///
+/// Failures are returned rather than only logged: installation runs before
+/// logging is set up, so a message written there reaches nobody.
+#[derive(Debug, Default)]
+pub struct InstallReport {
+    pub packages: Vec<DiscoveredPackage>,
+    pub failures: Vec<String>,
+}
+
+/// Whether a declared package is already installed from the source it names.
+///
+/// Both halves matter. A recorded revision only describes the source it was
+/// recorded for, so a name pointed at a different repository is neither
+/// installed nor covered by the decision that trusted the old one.
+async fn installed_from_declared_source(
+    declared: &crate::api::pack::Declared,
+    lock: &pack::lockfile::Lockfile,
+    manager: &pack::manager::Manager,
+) -> bool {
+    let spec = &declared.spec;
+    lock.get(&spec.name)
+        .is_some_and(|entry| entry.src == spec.src)
+        && manager.resolve_async(lock, &spec.name).await.is_some()
+}
+
+/// A declared package that recorded state says is on disk, together with the
+/// approval facts needed to decide whether it may load.
+struct Resolved {
+    package: DiscoveredPackage,
+    key: pack::approvals::ApprovalKey,
+    /// What the manifest asks for that the store has not approved:
+    /// permissions, and the hosts the package says it talks to.
+    missing: Vec<String>,
+}
+
+/// Resolves one declared package from recorded state alone: no git, no lock on
+/// the lockfile, no network.
+///
+/// `None` without a failure means the package is simply not installed from the
+/// source it names. A package that is installed but unusable pushes a reason,
+/// because otherwise it would vanish with nothing said about why.
+///
+/// Shared by the install path and the read-only fallback so the two cannot
+/// drift: both must take the same revision guard and read the same manifest,
+/// and a guard missed on one side would let a live revision be pruned.
+fn resolve_declared(
+    declared: &crate::api::pack::Declared,
+    site: &Path,
+    manager: &pack::manager::Manager,
+    lock: &pack::lockfile::Lockfile,
+    approvals: &pack::approvals::Approvals,
+    failures: &mut Vec<String>,
+) -> Option<Resolved> {
+    let spec = &declared.spec;
+    let entry = lock.get(&spec.name).filter(|entry| entry.src == spec.src)?;
+    let dir = manager.resolve(lock, &spec.name)?;
+    let revision_guard = match pack::lock::Lock::acquire_shared(
+        &pack::paths::revision_lock(site, &spec.name, &entry.rev),
+    ) {
+        Ok(guard) => Arc::new(guard),
+        Err(error) => {
+            failures.push(format!("{}: {}", spec.name, redact_error(&error)));
+            return None;
+        }
+    };
+    let requested = match load_requested_permissions(&dir) {
+        Ok(requested) => requested,
+        Err(problem) => {
+            failures.push(format!("{}: {problem}", spec.name));
+            return None;
+        }
+    };
+    let key = pack::approvals::ApprovalKey::new(spec.name.clone(), &spec.src);
+    let missing = missing_grants(&requested, approvals.get(&key));
+    Some(Resolved {
+        package: DiscoveredPackage {
+            name: spec.name.clone(),
+            dir,
+            eager: declared.load.is_eager(),
+            requested,
+            origin: Origin::Fetched {
+                src: spec.src.clone(),
+            },
+            revision_guard: Some(revision_guard),
+        },
+        key,
+        missing,
+    })
+}
+
+/// The declared packages that are already installed, at the source and
+/// revision the lockfile records, with everything they ask for approved.
+///
+/// This is what a session still has when it cannot install, so one held lock
+/// does not take away the packages the user already had.
+fn resolved_on_disk(
+    specs: &[&crate::api::pack::Declared],
+    site: &Path,
+    lock: &pack::lockfile::Lockfile,
+    failures: &mut Vec<String>,
+) -> Vec<DiscoveredPackage> {
+    let manager = pack::manager::Manager::new(site);
+    let approvals = read_approvals();
+    let mut found = Vec::new();
+    for declared in specs.iter().copied() {
+        let Some(resolved) = resolve_declared(declared, site, &manager, lock, &approvals, failures)
+        else {
+            continue;
+        };
+        if resolved.missing.is_empty() {
+            found.push(resolved.package);
+        } else {
+            failures.push(approval_required(&resolved));
+        }
+    }
+    found
+}
+
+fn approval_required(resolved: &Resolved) -> String {
+    format!(
+        "{}: permission approval is required for {}",
+        resolved.package.name,
+        resolved.missing.join(", ")
+    )
+}
+
+/// What a package asks for that its approval does not cover.
+///
+/// Hosts count the same way permissions do: an update that widens `net_hosts`,
+/// or drops the list and with it every limit, is asking for reach the user
+/// never granted.
+fn missing_grants(requested: &Requested, approved: Option<&Entry>) -> Vec<String> {
+    let permissions = approved.map(Entry::permissions).unwrap_or_default();
+    let missing_names = requested
+        .names()
+        .into_iter()
+        .filter(|name| !permissions.contains(name));
+    let missing_hosts = Reach::requested(requested)
+        .beyond(Reach::granted(approved))
+        .into_iter()
+        .map(|host| format!("{NET_HOST_LABEL} {host}"));
+    missing_names.chain(missing_hosts).collect()
+}
+
+/// How far a package reaches over the network, on one side of an approval.
+#[derive(Clone, Copy)]
+enum Reach<'a> {
+    Offline,
+    Hosts(&'a [String]),
+    /// `net` with no `net_hosts` list, which is every host.
+    Anywhere,
+}
+
+impl<'a> Reach<'a> {
+    fn of(net: bool, hosts: Option<&'a [String]>) -> Self {
+        match (net, hosts) {
+            (false, _) => Self::Offline,
+            (true, Some(hosts)) => Self::Hosts(hosts),
+            (true, None) => Self::Anywhere,
+        }
+    }
+
+    fn requested(requested: &'a Requested) -> Self {
+        Self::of(
+            requested.is_requested(Permission::Net),
+            requested.net_hosts(),
+        )
+    }
+
+    fn granted(approved: Option<&'a Entry>) -> Self {
+        let net = Permission::Net.manifest_key();
+        approved.map_or(Self::Offline, |entry| {
+            Self::of(
+                entry.permissions().iter().any(|name| name == net),
+                entry.net_hosts(),
+            )
+        })
+    }
+
+    /// The hosts `self` reaches and `other` does not. One direction of a
+    /// diff, so the review runs it both ways. Going on or off the network at
+    /// all is the `net` permission's to report, so only a list that grows, or
+    /// gives way to every host, is named here.
+    fn beyond(self, other: Self) -> Vec<String> {
+        match (self, other) {
+            (Self::Offline, _) | (_, Self::Anywhere) | (Self::Anywhere, Self::Offline) => {
+                Vec::new()
+            }
+            (Self::Anywhere, Self::Hosts(_)) => vec![ANY_HOST.to_owned()],
+            (Self::Hosts(hosts), Self::Offline) => hosts.to_vec(),
+            (Self::Hosts(hosts), Self::Hosts(covered)) => hosts
+                .iter()
+                .filter(|host| !covered.contains(host))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// The declarations that may be installed: the rest name something that
+/// already has an owner, and two owners for one name is not resolvable.
+fn runnable_declarations<'a>(
+    specs: &'a [crate::api::pack::Declared],
+    manual: &Discovery,
+    report: &mut InstallReport,
+) -> Vec<&'a crate::api::pack::Declared> {
+    // Includes names discovery refused, so a manual package project could not
+    // read still owns its name rather than being silently overwritten.
+    let manual_names = manual.known_names();
+    specs
+        .iter()
+        .filter(|declared| {
+            let name = &declared.spec.name;
+            if let Some(failure) = owner_conflict(name) {
+                report.failures.push(failure);
+                return false;
+            }
+            if manual_names.iter().any(|manual| manual == name) {
+                let path = manual
+                    .packages
+                    .iter()
+                    .find(|package| package.name == *name)
+                    .map(|package| format!(" at {}", package.dir.display()))
+                    .unwrap_or_default();
+                report.failures.push(format!(
+                    "{name}: managed package name conflicts with manual package{path}"
+                ));
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+/// Decides which installed packages may load, prompting for any permission the
+/// store has not already approved.
+fn grant_installed(
+    specs: &[&crate::api::pack::Declared],
+    site: &Path,
+    manager: &pack::manager::Manager,
+    lock: &pack::lockfile::Lockfile,
+    interaction: Interaction,
+    report: &mut InstallReport,
+) {
+    let Some(mut approvals) = try_read_approvals() else {
+        report
+            .failures
+            .push("the package approval store is unreadable, so no package was loaded".to_owned());
+        return;
+    };
+    let mut approvals_changed = false;
+    let mut newly_approved = BTreeSet::new();
+
+    for declared in specs.iter().copied() {
+        let Some(resolved) = resolve_declared(
+            declared,
+            site,
+            manager,
+            lock,
+            &approvals,
+            &mut report.failures,
+        ) else {
+            continue;
+        };
+        let name = &resolved.package.name;
+        // An entry under this name that the key did not match belongs to some
+        // other source, so it is dropped rather than left to be inherited.
+        if approvals.get(&resolved.key).is_none() {
+            approvals_changed |= approvals.revoke(name);
+        }
+        if !resolved.missing.is_empty() {
+            if !interaction.confirm(&format!(
+                "Allow package {name} these permissions: {}?",
+                resolved.missing.join(", ")
+            )) {
+                report.failures.push(approval_required(&resolved));
+                continue;
+            }
+            approvals.approve(
+                &resolved.key,
+                resolved.package.requested.names(),
+                resolved
+                    .package
+                    .requested
+                    .net_hosts()
+                    .map(<[String]>::to_vec),
+            );
+            approvals_changed = true;
+            newly_approved.insert(name.clone());
+        }
+        report.packages.push(resolved.package);
+    }
+
+    if approvals_changed && !write_approvals(&approvals) {
+        let packages = std::mem::take(&mut report.packages);
+        for package in packages {
+            if newly_approved.contains(&package.name) {
+                report.failures.push(format!(
+                    "{}: permission approval could not be saved",
+                    package.name
+                ));
+            } else {
+                report.packages.push(package);
+            }
+        }
+    }
+}
+
+/// Installs the packages the global `init.lua` declared and reports where each
+/// one landed.
+///
+/// Runs on the caller's thread, never the Lua thread: installing clones, and
+/// loading blocks on a reply from the runtime, so doing either from inside a
+/// Lua call would wait on a message that cannot be processed until it returns.
+/// One unreachable repository is reported and skipped so a network problem
+/// does not stop Project from starting.
+pub async fn install_declared(
+    specs: &[crate::api::pack::Declared],
+    interaction: Interaction,
+) -> InstallReport {
+    let mut report = InstallReport::default();
+    let site = match site_dir() {
+        Ok(site) => site,
+        Err(error) => {
+            report.failures.push(format!(
+                "no data directory, so no package was installed: {error}"
+            ));
+            return report;
+        }
+    };
+
+    let lock_path = lockfile_path();
+
+    // Held across the whole read, install, and write. Atomic rename gives
+    // durability but not isolation: without this, two processes could each read
+    // the same lockfile and the second write would discard the first's entries.
+    let _guard = match lock_path.as_deref().map(pack::paths::sidecar_lock) {
+        Some(path) => match pack::lock::Lock::acquire_retrying_async(path).await {
+            Ok(guard) => Some(guard),
+            Err(e) => {
+                // The kernel releases the lock when its process exits,
+                // including after a crash.
+                tracing::error!(error = %e, "could not take the package lock");
+                report.failures.push(redact_error(&e));
+                // Installing needs the lock; reading what is already there
+                // does not. Returning nothing would tell the session it has
+                // no managed packages at all, because discovery skips the
+                // managed group, so a second project started during a clone
+                // would come up with every package the user has missing.
+                let specs = specs.to_vec();
+                return blocking(move || {
+                    if let Some(lock) = read_lockfile(lock_path.as_deref()) {
+                        let manual = discover(&site);
+                        let runnable = runnable_declarations(&specs, &manual, &mut report);
+                        report.packages =
+                            resolved_on_disk(&runnable, &site, &lock, &mut report.failures);
+                    }
+                    report
+                })
+                .await;
+            }
+        },
+        None => None,
+    };
+
+    let read_path = lock_path.clone();
+    let mut lock = match blocking(move || read_lockfile(read_path.as_deref())).await {
+        Some(lock) => lock,
+        None => {
+            report
+                .failures
+                .push("the pack lockfile is unreadable, so no package was installed".to_owned());
+            return report;
+        }
+    };
+
+    let manager = pack::manager::Manager::new(&site);
+    let (pruner, recorded) = (manager.clone(), lock.clone());
+    for error in blocking(move || pruner.prune(&recorded)).await {
+        tracing::warn!(error = %error, "could not prune a stale package revision");
+        report.failures.push(redact_error(&error));
+    }
+    if specs.is_empty() {
+        return report;
+    }
+    let walked = site.clone();
+    let manual = blocking(move || discover(&walked)).await;
+    let runnable = runnable_declarations(specs, &manual, &mut report);
+    let mut changed = false;
+
+    // Asked once for the whole batch, before anything is cloned. A package
+    // already recorded at the revision it asks for is not a new trust
+    // decision, so only a fresh source prompts. Credentials are redacted,
+    // because the prompt is the one place a source is shown in full.
+    let mut fresh = Vec::new();
+    for declared in runnable.iter().copied() {
+        fresh.push(
+            declared.confirm && !installed_from_declared_source(declared, &lock, &manager).await,
+        );
+    }
+    let new_sources: Vec<String> = runnable
+        .iter()
+        .zip(&fresh)
+        .filter(|(_, fresh)| **fresh)
+        .map(|(declared, _)| {
+            format!(
+                "{} from {}",
+                declared.spec.name,
+                pack::git::redact(&declared.spec.src)
+            )
+        })
+        .collect();
+    let confirmed = new_sources.is_empty() || {
+        let prompt = format!("Install these packages?\n  {}", new_sources.join("\n  "));
+        blocking(move || interaction.confirm(&prompt)).await
+    };
+
+    for (declared, fresh) in runnable.iter().copied().zip(fresh) {
+        let spec = &declared.spec;
+        if fresh && !confirmed {
+            report.failures.push(format!(
+                "{}: installation requires confirmation; set confirm = false for a non-interactive install",
+                spec.name
+            ));
+            continue;
+        }
+        let result = match manager.ensure_installed(spec, &mut lock).await {
+            Ok(result) => result,
+            Err(e) => {
+                let message = redact_error(&e);
+                tracing::error!(package = %spec.name, error = %message, "failed to install package");
+                report
+                    .failures
+                    .push(format!("{}: failed to install: {message}", spec.name));
+                continue;
+            }
+        };
+        changed |= result.changed;
+    }
+
+    let runnable: Vec<crate::api::pack::Declared> = runnable.into_iter().cloned().collect();
+    blocking(move || {
+        // Written once, after the installs, and only when something moved.
+        if changed {
+            let recorded = lock_path.is_some_and(|path| write_lockfile(&path, &lock));
+            if !recorded {
+                // The packages are on disk but nothing records where. The next
+                // start reads the old lockfile and would not find them, so they
+                // must not be reported as installed either.
+                report.packages.clear();
+                report.failures.push(
+                    "the pack lockfile could not be written, so no package was used".to_owned(),
+                );
+                return report;
+            }
+        }
+
+        let runnable: Vec<&crate::api::pack::Declared> = runnable.iter().collect();
+        grant_installed(&runnable, &site, &manager, &lock, interaction, &mut report);
+        report
+    })
+    .await
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PackReport {
+    pub updated: Vec<(String, String)>,
+    pub removed: Vec<String>,
+    pub failures: Vec<String>,
+}
+
+impl PackReport {
+    pub fn changed(&self) -> bool {
+        !self.updated.is_empty() || !self.removed.is_empty()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.updated.is_empty() {
+            parts.push(format!("{} updated", self.updated.len()));
+        }
+        if !self.removed.is_empty() {
+            parts.push(format!("{} removed", self.removed.len()));
+        }
+        if parts.is_empty() {
+            "No package changes".to_owned()
+        } else {
+            parts.join(", ")
+        }
+    }
+
+    pub fn message(&self) -> String {
+        if self.failures.is_empty() {
+            self.summary()
+        } else {
+            self.failures.join("; ")
+        }
+    }
+}
+
+pub async fn installed_names() -> Option<Vec<String>> {
+    blocking(|| {
+        read_lockfile(lockfile_path().as_deref())
+            .map(|lock| lock.install_order().map(str::to_owned).collect())
+    })
+    .await
+}
+
+/// A parsed package command. Parsing already turned away the malformed shapes,
+/// so planning only has to answer questions about the packages themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackCommand {
+    Update {
+        /// `None` means every declared package that is installed.
+        name: Option<String>,
+        options: UpdateOptions,
+    },
+    Delete {
+        target: DeleteTarget,
+        force: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteTarget {
+    /// Every installed package no longer declared with `theodore.pack.add`.
+    Undeclared,
+    One(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpdateOptions {
+    pub force: bool,
+    pub target: UpdateTarget,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateTarget {
+    #[default]
+    Version,
+    Lockfile,
+}
+
+/// One package a validated command decided to act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlannedOp {
+    Update {
+        name: String,
+        options: UpdateOptions,
+    },
+    Delete {
+        name: String,
+        force: bool,
+    },
+}
+
+impl PackCommand {
+    pub fn parse(name: &str, args: &str, bang: bool) -> Result<Self, String> {
+        let mut names = Vec::new();
+        let mut lockfile = false;
+        let mut all = false;
+        for word in args.split_whitespace() {
+            match word {
+                "++lockfile" => lockfile = true,
+                "++all" => all = true,
+                flag if flag.starts_with('+') || flag.starts_with('-') => {
+                    return Err(format!("{name}: unknown option {flag:?}"));
+                }
+                other => names.push(other.to_owned()),
+            }
+        }
+
+        match name {
+            "/packupdate" => {
+                if all {
+                    return Err("/packupdate: ++all is not an option".to_owned());
+                }
+                if names.len() > 1 {
+                    return Err(UPDATE_USAGE.to_owned());
+                }
+                Ok(Self::Update {
+                    name: names.pop(),
+                    options: UpdateOptions {
+                        force: bang,
+                        target: if lockfile {
+                            UpdateTarget::Lockfile
+                        } else {
+                            UpdateTarget::Version
+                        },
+                    },
+                })
+            }
+            "/packdel" => {
+                if lockfile {
+                    return Err("/packdel: ++lockfile applies only to /packupdate".to_owned());
+                }
+                let target = match (all, names.len()) {
+                    (true, 0) => DeleteTarget::Undeclared,
+                    (false, 1) => DeleteTarget::One(names.remove(0)),
+                    _ => return Err(DELETE_USAGE.to_owned()),
+                };
+                Ok(Self::Delete {
+                    target,
+                    force: bang,
+                })
+            }
+            other => Err(format!("{other}: not a package command")),
+        }
+    }
+}
+
+pub fn plan_command(
+    command: &PackCommand,
+    declared: &[crate::api::pack::Declared],
+    installed: &[String],
+) -> Result<Vec<PlannedOp>, String> {
+    let is_declared = |name: &str| declared.iter().any(|declared| declared.spec.name == *name);
+    match command {
+        PackCommand::Update { name, options } => {
+            let names = match name {
+                Some(name) => {
+                    if !is_declared(name) {
+                        return Err(format!("{name}: not a package declared with theodore.pack.add"));
+                    }
+                    if !installed.contains(name) {
+                        return Err(format!("{name}: not installed, so it cannot be updated"));
+                    }
+                    vec![name.clone()]
+                }
+                None => declared
+                    .iter()
+                    .map(|declared| declared.spec.name.clone())
+                    .filter(|name| installed.contains(name))
+                    .collect(),
+            };
+            if names.is_empty() {
+                return Err("no declared package is installed; nothing was updated".to_owned());
+            }
+            Ok(names
+                .into_iter()
+                .map(|name| PlannedOp::Update {
+                    name,
+                    options: *options,
+                })
+                .collect())
+        }
+        PackCommand::Delete { target, force } => {
+            let names = match target {
+                DeleteTarget::One(name) => {
+                    if !installed.contains(name) {
+                        return Err(format!("{name}: not an installed package"));
+                    }
+                    if is_declared(name) {
+                        return Err(format!("{name}: {DECLARED_DELETE_REFUSAL}"));
+                    }
+                    vec![name.clone()]
+                }
+                DeleteTarget::Undeclared => installed
+                    .iter()
+                    .filter(|name| !is_declared(name))
+                    .cloned()
+                    .collect(),
+            };
+            if names.is_empty() {
+                return Err("no undeclared package matched; nothing was removed".to_owned());
+            }
+            Ok(names
+                .into_iter()
+                .map(|name| PlannedOp::Delete {
+                    name,
+                    force: *force,
+                })
+                .collect())
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PackContext {
+    declared: Vec<crate::api::pack::Declared>,
+    installed: Vec<String>,
+    active: BTreeSet<String>,
+}
+
+impl PackContext {
+    pub(crate) fn new(
+        declared: Vec<crate::api::pack::Declared>,
+        installed: Vec<String>,
+        active: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            declared,
+            installed,
+            active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackPreparation {
+    Complete(PackReport),
+    Ready(PackPlan),
+    Review { prompt: String, plan: PackPlan },
+}
+
+impl PackPreparation {
+    pub fn failed(message: String) -> Self {
+        Self::Complete(PackReport {
+            failures: vec![message],
+            ..PackReport::default()
+        })
+    }
+}
+
+/// Only preparation builds a plan worth applying. The `Default` one carries no
+/// operations, so tests can open the review overlay with no git repository
+/// behind it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackPlan {
+    operations: Vec<PreparedPackOp>,
+    site: PathBuf,
+    lock_path: PathBuf,
+    report: PackReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreparedPackOp {
+    Update {
+        name: String,
+        update: Box<pack::manager::PreparedUpdate>,
+        /// Permissions the review showed, saved once the user accepts so
+        /// startup has nothing left to ask. Stays `None` for a forced update:
+        /// force skips the review, and an unreviewed manifest may not grant
+        /// itself anything.
+        approve: Option<PendingApproval>,
+    },
+    Delete {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingApproval {
+    src: String,
+    names: Vec<String>,
+    net_hosts: Option<Vec<String>>,
+}
+
+pub async fn prepare_pack_command(command: &PackCommand, context: &PackContext) -> PackPreparation {
+    let operations = match plan_command(command, &context.declared, &context.installed) {
+        Ok(operations) => operations,
+        Err(error) => return PackPreparation::failed(error),
+    };
+    let site = match site_dir() {
+        Ok(site) => site,
+        Err(error) => {
+            return PackPreparation::failed(format!(
+                "no data directory, so packages cannot be changed: {error}"
+            ));
+        }
+    };
+    let Some(lock_path) = lockfile_path() else {
+        return PackPreparation::failed(
+            "no config directory, so packages cannot be changed".to_owned(),
+        );
+    };
+    prepare_pack_ops_at(
+        &operations,
+        &context.declared,
+        &context.active,
+        &site,
+        &lock_path,
+    )
+    .await
+}
+
+async fn prepare_pack_ops_at(
+    ops: &[PlannedOp],
+    declared: &[crate::api::pack::Declared],
+    active: &BTreeSet<String>,
+    site: &Path,
+    lock_path: &Path,
+) -> PackPreparation {
+    let mut report = PackReport::default();
+    let guard = match pack::lock::Lock::acquire_retrying_async(pack::paths::sidecar_lock(
+        lock_path,
+    ))
+    .await
+    {
+        Ok(guard) => guard,
+        Err(error) => {
+            report.failures.push(redact_error(&error));
+            return PackPreparation::Complete(report);
+        }
+    };
+    let read_path = lock_path.to_path_buf();
+    let lock = match blocking(move || read_lockfile(Some(&read_path))).await {
+        Some(lock) => lock,
+        None => {
+            report
+                .failures
+                .push("the pack lockfile is unreadable, so nothing was changed".to_owned());
+            return PackPreparation::Complete(report);
+        }
+    };
+    // Fetching can sit on the network for a long time and changes nothing on
+    // disk, so holding the sidecar lock through it would block every other project
+    // for no gain. `apply_pack_plan` takes it again and rereads the lockfile
+    // before it writes anything.
+    drop(guard);
+    let manager = pack::manager::Manager::new(site);
+    let approval_path = site.join(APPROVALS_FILE);
+    let walked = site.to_path_buf();
+    let manual_names = blocking(move || discover(&walked).known_names()).await;
+    let mut prepared = Vec::new();
+    let mut review = Vec::new();
+    let mut approvals = None;
+
+    for op in ops {
+        match op {
+            PlannedOp::Update { name, options } => {
+                if owner_conflict(name).is_some() || manual_names.contains(name) {
+                    report
+                        .failures
+                        .push(format!("{name}: {OWNER_CONFLICT_FAILURE}"));
+                    continue;
+                }
+                let Some(spec) = declared
+                    .iter()
+                    .find(|declared| declared.spec.name == *name)
+                    .map(|declared| &declared.spec)
+                else {
+                    report.failures.push(format!(
+                        "{name}: not declared with theodore.pack.add, so it cannot be updated"
+                    ));
+                    continue;
+                };
+                // `Some` exactly when this update needs a review, and it is the
+                // baseline the review diffs the new manifest against.
+                let approved = if options.force {
+                    None
+                } else {
+                    let Some(store) = approval_store(&mut approvals, &approval_path).await else {
+                        report.failures.push(format!(
+                            "{name}: the pack approval store is unreadable, so the update cannot be reviewed"
+                        ));
+                        continue;
+                    };
+                    // Cloned, not borrowed: the review outlives the store
+                    // read, which has to end before the git work begins.
+                    Some(
+                        store
+                            .get(&pack::approvals::ApprovalKey::new(name, &spec.src))
+                            .cloned()
+                            .unwrap_or_default(),
+                    )
+                };
+                let proposal = match manager
+                    .prepare_update(spec, &lock, options.target == UpdateTarget::Lockfile)
+                    .await
+                {
+                    Ok(proposal) => proposal,
+                    Err(error) => {
+                        report
+                            .failures
+                            .push(format!("{name}: {}", redact_error(&error)));
+                        continue;
+                    }
+                };
+                let requested = match proposed_permissions(name, &proposal) {
+                    Ok(requested) => requested,
+                    Err(error) => {
+                        report
+                            .failures
+                            .push(format!("{name}: {}", redact_error(&error)));
+                        continue;
+                    }
+                };
+                if !proposal.changed {
+                    continue;
+                }
+                let mut approve = None;
+                if let Some(approved) = approved {
+                    let permission_diff = update_permission_diff(&requested, &approved);
+                    let previous = if proposal.old_rev_available {
+                        ""
+                    } else {
+                        UNAVAILABLE_OLD_REVISION
+                    };
+                    review.push(format!(
+                        "{name}: {} -> {}\n  permissions: {permission_diff}{previous}",
+                        short_revision(&proposal.old_rev),
+                        short_revision(&proposal.new_rev)
+                    ));
+                    approve = Some(PendingApproval {
+                        src: spec.src.clone(),
+                        names: requested.names(),
+                        net_hosts: requested.net_hosts().map(<[String]>::to_vec),
+                    });
+                }
+                prepared.push(PreparedPackOp::Update {
+                    name: name.clone(),
+                    update: Box::new(proposal),
+                    approve,
+                });
+            }
+            PlannedOp::Delete { name, force } => {
+                if declared.iter().any(|declared| declared.spec.name == *name) {
+                    report
+                        .failures
+                        .push(format!("{name}: {DECLARED_DELETE_REFUSAL}"));
+                    continue;
+                }
+                if active.contains(name) {
+                    report
+                        .failures
+                        .push(format!("{name}: {ACTIVE_DELETE_REFUSAL}"));
+                    continue;
+                }
+                if lock.get(name).is_none() {
+                    report
+                        .failures
+                        .push(format!("{name}: not an installed managed package"));
+                    continue;
+                }
+                if !force {
+                    review.push(format!("{name}: {REVIEW_DELETE_LINE}"));
+                }
+                prepared.push(PreparedPackOp::Delete { name: name.clone() });
+            }
+        }
+    }
+
+    if prepared.is_empty() {
+        return PackPreparation::Complete(report);
+    }
+    let plan = PackPlan {
+        operations: prepared,
+        site: site.to_path_buf(),
+        lock_path: lock_path.to_path_buf(),
+        report,
+    };
+    if review.is_empty() {
+        PackPreparation::Ready(plan)
+    } else {
+        PackPreparation::Review {
+            prompt: format!("{REVIEW_PROMPT_HEADER}\n  {}", review.join("\n  ")),
+            plan,
+        }
+    }
+}
+
+pub async fn apply_pack_plan(plan: PackPlan) -> PackReport {
+    let PackPlan {
+        operations,
+        site,
+        lock_path,
+        mut report,
+    } = plan;
+    let _guard = match pack::lock::Lock::acquire_retrying_async(
+        pack::paths::sidecar_lock(&lock_path),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(error) => {
+            report.failures.push(redact_error(&error));
+            return report;
+        }
+    };
+    let read_path = lock_path.clone();
+    let mut lock = match blocking(move || read_lockfile(Some(&read_path))).await {
+        Some(lock) => lock,
+        None => {
+            report
+                .failures
+                .push("the pack lockfile is unreadable, so nothing was changed".to_owned());
+            return report;
+        }
+    };
+    let manager = pack::manager::Manager::new(&site);
+    let approval_path = site.join(APPROVALS_FILE);
+    let mut approvals = None;
+    // Failures that only count if the single write below fails. The list is
+    // also the dirty flag: nothing in it, nothing to write.
+    let mut unsaved = Vec::new();
+
+    for operation in operations {
+        match operation {
+            PreparedPackOp::Update {
+                name,
+                update,
+                approve,
+            } => match manager.apply_update(&update, &mut lock).await {
+                Ok(installed) => {
+                    report.updated.push((name.clone(), installed.rev));
+                    let Some(approve) = approve else { continue };
+                    let failure = format!("{name}: {SAVE_APPROVAL_FAILURE}");
+                    match approval_store(&mut approvals, &approval_path).await {
+                        Some(store) => {
+                            store.approve(
+                                &pack::approvals::ApprovalKey::new(&name, &approve.src),
+                                approve.names,
+                                approve.net_hosts,
+                            );
+                            unsaved.push(failure);
+                        }
+                        None => report.failures.push(failure),
+                    }
+                }
+                Err(error) => report
+                    .failures
+                    .push(format!("{name}: {}", redact_error(&error))),
+            },
+            PreparedPackOp::Delete { name } => match manager.remove(&name, &mut lock).await {
+                Ok(()) => {
+                    report.removed.push(name.clone());
+                    let failure = format!("{name}: {REVOKE_APPROVAL_FAILURE}");
+                    match approval_store(&mut approvals, &approval_path).await {
+                        Some(store) => {
+                            if store.revoke(&name) {
+                                unsaved.push(failure);
+                            }
+                        }
+                        None => report.failures.push(failure),
+                    }
+                }
+                Err(error) => report
+                    .failures
+                    .push(format!("{name}: {}", redact_error(&error))),
+            },
+        }
+    }
+
+    blocking(move || {
+        if !unsaved.is_empty()
+            && let Some(store) = approvals.as_ref().and_then(Option::as_ref)
+            && !write_approvals_at(&approval_path, store)
+        {
+            report.failures.append(&mut unsaved);
+        }
+
+        if report.changed() {
+            if !write_lockfile(&lock_path, &lock) {
+                report
+                    .failures
+                    .push("packages changed but the lockfile could not be written".to_owned());
+            } else {
+                for error in manager.prune(&lock) {
+                    report.failures.push(redact_error(&error));
+                }
+            }
+        }
+        report
+    })
+    .await
+}
+
+/// Reads the approval file at most once per run, so a batch touching several
+/// packages cannot lose an earlier edit by reloading the file mid-run.
+async fn approval_store<'a>(
+    cache: &'a mut Option<Option<pack::approvals::Approvals>>,
+    path: &Path,
+) -> Option<&'a mut pack::approvals::Approvals> {
+    if cache.is_none() {
+        let path = path.to_path_buf();
+        *cache = Some(blocking(move || read_approvals_file(&path)).await);
+    }
+    cache.as_mut().and_then(Option::as_mut)
+}
+
+fn short_revision(revision: &str) -> &str {
+    revision.get(..REVIEW_REVISION_LEN).unwrap_or(revision)
+}
+
+fn proposed_permissions(
+    name: &str,
+    update: &pack::manager::PreparedUpdate,
+) -> Result<Requested, PluginError> {
+    let Some(manifest) = update.new_manifest.as_deref() else {
+        return Ok(Requested::none());
+    };
+    // The new revision is not on disk yet, so this path is only a label that
+    // tells the user which manifest failed to parse.
+    let path = PathBuf::from(format!("{name}@{}", update.new_rev)).join(PLUGIN_MANIFEST);
+    requested_permissions_from_text(manifest, &path)
+}
+
+fn update_permission_diff(requested: &Requested, approved: &Entry) -> String {
+    let mut additions = Vec::new();
+    let mut removals = Vec::new();
+    for permission in Permission::ALL {
+        let is_approved = approved
+            .permissions()
+            .iter()
+            .any(|name| name == permission.manifest_key());
+        match (is_approved, requested.is_requested(*permission)) {
+            (false, true) => additions.push(format!("+{permission}")),
+            (true, false) => removals.push(format!("-{permission}")),
+            _ => {}
+        }
+    }
+    let wanted = Reach::requested(requested);
+    let granted = Reach::granted(Some(approved));
+    additions.extend(
+        wanted
+            .beyond(granted)
+            .into_iter()
+            .map(|host| format!("+{NET_HOST_LABEL} {host}")),
+    );
+    removals.extend(
+        granted
+            .beyond(wanted)
+            .into_iter()
+            .map(|host| format!("-{NET_HOST_LABEL} {host}")),
+    );
+    additions.extend(removals);
+    if additions.is_empty() {
+        "unchanged".to_owned()
+    } else {
+        additions.join(", ")
+    }
+}
+
+/// The reason a managed package may not own a name, if something else does.
+fn owner_conflict(name: &str) -> Option<String> {
+    is_bundled(name)
+        .then(|| format!("{name}: managed package name conflicts with a builtin plugin"))
+}
+
+fn redact_error(error: &impl std::fmt::Display) -> String {
+    sanitize_message(&pack::git::redact(&error.to_string()))
+}
+
+pub(crate) fn read_lockfile(path: Option<&Path>) -> Option<pack::lockfile::Lockfile> {
+    let Some(path) = path else {
+        return Some(pack::lockfile::Lockfile::default());
+    };
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(pack::lockfile::Lockfile::default());
+        }
+        Err(error) => {
+            tracing::error!(path = %path.display(), %error, "pack lockfile could not be read");
+            return None;
+        }
+    };
+    match serde_json::from_str(&text) {
+        Ok(lock) => Some(lock),
+        Err(error) => {
+            tracing::error!(%error, "pack lockfile is unreadable; refusing to change packages");
+            None
+        }
+    }
+}
+
+fn write_lockfile(path: &Path, lock: &pack::lockfile::Lockfile) -> bool {
+    write_json(path, lock, "pack lockfile")
+}
+
+fn write_approvals(approvals: &pack::approvals::Approvals) -> bool {
+    approvals_path().is_some_and(|path| write_approvals_at(&path, approvals))
+}
+
+fn write_approvals_at(path: &Path, approvals: &pack::approvals::Approvals) -> bool {
+    write_json(path, approvals, "pack approvals")
+}
+
+/// Replaces a shared JSON file in one step.
+///
+/// Returns whether the write landed rather than an error: every caller has to
+/// keep going either way, and the reason belongs in the log, not in a message
+/// each of them would have to format again.
+fn write_json(path: &Path, value: &impl serde::Serialize, what: &str) -> bool {
+    let written = serde_json::to_string_pretty(value)
+        .map_err(|error| error.to_string())
+        .and_then(|text| {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            storage::atomic_write(path, text.as_bytes()).map_err(|error| error.to_string())
+        });
+    match written {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!(path = %path.display(), %error, "failed to write {}", what);
+            false
+        }
+    }
+}
+
+/// Something the walk could not use, and the name it had for it.
+///
+/// One record and not two lists, because the name and the reason are two
+/// halves of one fact and the config layer needs the name: a `plugins.<name>`
+/// table naming a package that failed to load still names something real.
+#[derive(Debug)]
+pub struct Problem {
+    /// `None` when the failure belongs to no single package, such as a group
+    /// directory that could not be read at all.
+    pub name: Option<String>,
+    pub error: PluginError,
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+/// What a discovery walk found, and what it had to refuse.
+///
+/// Problems are collected rather than returned as one error, because one
+/// unusable package must not stop the others from loading.
+#[derive(Debug, Default)]
+pub struct Discovery {
+    pub packages: Vec<DiscoveredPackage>,
+    pub problems: Vec<Problem>,
+}
+
+impl Discovery {
+    /// Records a package that was found but cannot load.
+    fn refuse(&mut self, name: String, error: PluginError) {
+        self.problems.push(Problem {
+            name: Some(name),
+            error,
+        });
+    }
+
+    /// Records a failure that names no package.
+    fn note(&mut self, error: PluginError) {
+        self.problems.push(Problem { name: None, error });
+    }
+
+    /// Every package name the walk saw, loadable or not.
+    ///
+    /// This is what a `plugins.<name>` table is validated against. Validating
+    /// against the loadable set instead would turn a package project itself
+    /// refused into a config error, and blame the user's config for it.
+    pub fn known_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .packages
+            .iter()
+            .map(|package| package.name.clone())
+            .chain(self.problems.iter().filter_map(|p| p.name.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+fn sorted_paths(dir: &Path, out: &mut Discovery) -> Vec<PathBuf> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(source) => {
+            out.note(PluginError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+            return Vec::new();
+        }
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => paths.push(entry.path()),
+            Err(source) => out.note(PluginError::Io {
+                path: dir.to_path_buf(),
+                source,
+            }),
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// Discovers installed packages, or nothing when `--no-plugins` is set.
+pub fn discover_installed(no_plugins: bool) -> Discovery {
+    if no_plugins {
+        return Discovery::default();
+    }
+    // An unresolvable data directory is not the same fact as an empty one.
+    // Reported, because otherwise every installed package silently disappears.
+    let site = match site_dir() {
+        Ok(site) => site,
+        Err(source) => {
+            let mut out = Discovery::default();
+            out.note(PluginError::PackageSiteUnavailable { source });
+            return out;
+        }
+    };
+    discover(&site)
+}
+
+/// Finds every manually installed package under `site`.
+///
+/// Returns them in a deterministic order, so two machines with the same
+/// packages load them the same way. A missing site directory is not a problem;
+/// it just means no packages are installed.
+pub fn discover(site: &Path) -> Discovery {
+    let mut out = Discovery::default();
+    for group in sorted_paths(&site.join("pack"), &mut out) {
+        if group.file_name().and_then(|n| n.to_str()) == Some(MANAGED_GROUP) {
+            continue;
+        }
+        for (sub, eager) in [("start", true), ("opt", false)] {
+            for dir in sorted_paths(&group.join(sub), &mut out) {
+                let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.is_empty() || name.starts_with('.') {
+                    continue;
+                }
+                let name = name.to_owned();
+                let root = match dir.canonicalize() {
+                    Ok(root) => root,
+                    Err(source) => {
+                        // A package that cannot even be resolved is reported
+                        // rather than silently vanishing, since an unreadable
+                        // directory looks identical to one that is not there.
+                        out.refuse(name, PluginError::Io { path: dir, source });
+                        continue;
+                    }
+                };
+                if !root.is_dir() {
+                    continue;
+                }
+
+                if is_bundled(&name) {
+                    out.refuse(
+                        name.clone(),
+                        PluginError::PackageNameConflict { name, path: root },
+                    );
+                    continue;
+                }
+                let first = out
+                    .packages
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| p.dir.clone());
+                if let Some(first) = first {
+                    out.refuse(
+                        name.clone(),
+                        PluginError::DuplicatePackage {
+                            name,
+                            first,
+                            second: root,
+                        },
+                    );
+                    continue;
+                }
+
+                let requested = match load_requested_permissions(&root) {
+                    Ok(requested) => requested,
+                    Err(problem) => {
+                        out.refuse(name, problem);
+                        continue;
+                    }
+                };
+                out.packages.push(DiscoveredPackage {
+                    name,
+                    dir: root,
+                    eager,
+                    requested,
+                    // Found by walking `pack/<group>/`, which is where a user
+                    // puts files by hand. Project's own checkouts are resolved
+                    // through the lockfile, never discovered this way.
+                    origin: Origin::Manual,
+                    revision_guard: None,
+                });
+            }
+        }
+    }
+    out
+}
