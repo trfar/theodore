@@ -106,7 +106,3 @@ max_output_tokens = 4096
 #   max_output_tokens      Max tokens the model returns per turn.
 #   supports_thinking      true if the model emits reasoning.
 #   supports_vision        true if it accepts images.
-#   supports_tool_examples false to omit tool-use examples from the prompt.
-#   like                   "<slug>/<model>" to inherit family, vision and tool
-#                          settings from another declared model, so a row only
-#                          needs to state what differs.

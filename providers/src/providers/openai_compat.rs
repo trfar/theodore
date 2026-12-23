@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -14,11 +13,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
 
 use super::{ResolvedAuth, SseBody, parse_tool_input};
-use crate::model::{Model, ModelFamily};
-use crate::types::rejects_sampling;
+use crate::model::Model;
 use crate::{
     AgentError, ContentBlock, Message, ProviderEvent, Role, StopReason, StreamResponse,
-    ThinkingConfig, TokenUsage,
+    TokenUsage,
 };
 
 const STREAM_DONE: &str = "[DONE]";
@@ -33,9 +31,6 @@ const PROCESS_TAG_LEN: usize = 8;
 /// The listing every OpenAI compatible API serves, relative to the base URL.
 /// Providers with a second catalog pass their own path instead.
 pub(crate) const MODELS_PATH: &str = "/models";
-/// What a plain openai endpoint takes, and what a declaration that says
-/// nothing about it gets.
-pub(crate) const DEFAULT_MAX_TOKENS_FIELD: &str = "max_tokens";
 static NEXT_UNNAMED_TOOL_ID: AtomicU64 = AtomicU64::new(0);
 /// Minted once per process: the counter alone restarts at 0 on every run, so a
 /// session resumed with `--continue` would mint ids that already exist in its
@@ -52,30 +47,16 @@ static THINKING_REFUSED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet
 
 #[derive(Clone)]
 pub(crate) struct OpenAiCompatConfig {
-    pub slug: Cow<'static, str>,
-    pub base_url: Cow<'static, str>,
-    pub max_tokens_field: Cow<'static, str>,
+    pub slug: String,
+    pub base_url: String,
+    pub max_tokens_field: String,
     pub include_stream_usage: bool,
-    pub provider_name: Cow<'static, str>,
-}
-
-impl From<&'static OpenAiCompatConfig> for Cow<'static, OpenAiCompatConfig> {
-    fn from(config: &'static OpenAiCompatConfig) -> Self {
-        Cow::Borrowed(config)
-    }
-}
-
-/// For a config assembled at runtime from a provider declaration, which has no
-/// `static` to borrow. `std` has no blanket `From<T> for Cow<'_, T>`.
-impl From<OpenAiCompatConfig> for Cow<'static, OpenAiCompatConfig> {
-    fn from(config: OpenAiCompatConfig) -> Self {
-        Cow::Owned(config)
-    }
+    pub provider_name: String,
 }
 
 pub(crate) struct OpenAiCompatProvider {
     client: Client,
-    config: Cow<'static, OpenAiCompatConfig>,
+    config: OpenAiCompatConfig,
     stream_timeout: Duration,
     /// Env / `providers.toml` override, resolved once at construction. The
     /// static compat default stays the last resort because it can be more
@@ -86,11 +67,7 @@ pub(crate) struct OpenAiCompatProvider {
 }
 
 impl OpenAiCompatProvider {
-    pub fn new(
-        config: impl Into<Cow<'static, OpenAiCompatConfig>>,
-        timeouts: super::Timeouts,
-    ) -> Self {
-        let config = config.into();
+    pub fn new(config: OpenAiCompatConfig, timeouts: super::Timeouts) -> Self {
         let resolved_base_url = if config.slug.is_empty() {
             None
         } else {
@@ -120,7 +97,6 @@ impl OpenAiCompatProvider {
         messages: &[Message],
         system: &str,
         tools: &Value,
-        thinking: ThinkingConfig,
         top_p: Option<f64>,
     ) -> Value {
         let wire_messages = convert_messages(messages, system);
@@ -131,18 +107,11 @@ impl OpenAiCompatProvider {
             "messages": wire_messages,
             "stream": true,
         });
-        // OpenAI's reasoning models reject `top_p` whenever reasoning effort
-        // is set. Everyone else takes it alongside thinking, so only the GPT
-        // family is gated. A gateway serving recent Claude passes the 400
-        // through.
-        if let Some(top_p) = top_p
-            && !(thinking.is_enabled() && model.family == ModelFamily::Gpt)
-            && !rejects_sampling(&model.id)
-        {
+        if let Some(top_p) = top_p {
             body["top_p"] = json!(top_p);
         }
         if let Some(max_output) = model.output_tokens() {
-            body[&*self.config.max_tokens_field] = json!(max_output);
+            body[self.config.max_tokens_field.as_str()] = json!(max_output);
         }
         if self.config.include_stream_usage {
             body["stream_options"] = json!({"include_usage": true});
@@ -250,7 +219,7 @@ impl OpenAiCompatProvider {
 
         debug!(
             model = %model.id,
-            provider = &*self.config.provider_name,
+            provider = &self.config.provider_name,
             "sending API request"
         );
 

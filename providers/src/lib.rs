@@ -18,7 +18,7 @@ pub(crate) mod types;
 pub use child_env::{shell_command, strip_provider_keys};
 pub use error::{AgentError, Overflow};
 pub use model::{
-    Model, ModelEntry, ModelError, ModelFamily, ModelInfo, ModelTier, ThinkingOption,
+    Model, ModelEntry, ModelError, ModelInfo, ModelTier, ThinkingOption,
     ThinkingSupport, TokenUsage, format_tokens,
 };
 pub use providers::custom;

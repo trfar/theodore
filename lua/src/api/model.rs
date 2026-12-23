@@ -6,7 +6,7 @@ use std::fmt::Display;
 
 use lua_macro::{lua_fn, lua_table};
 use providers::{Model, ModelTier, model_registry};
-use mlua::{Error as LuaError, Lua, LuaSerdeExt, Result as LuaResult, Table, Value};
+use mlua::{Error as LuaError, Lua, Result as LuaResult, Table, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::api::util::command::{ModelRequest, UiAction, ui_json_roundtrip};
@@ -41,7 +41,6 @@ fn model_info_table(lua: &Lua, model: &Model) -> LuaResult<Table> {
     tbl.set("provider", model.provider.to_string())?;
     tbl.set("provider_display", model.provider_display_name())?;
     tbl.set("tier", model.tier.to_string())?;
-    tbl.set("family", lua.to_value(&model.family)?)?;
     tbl.set("context_window", model.context_window)?;
     if let Some(max) = model.max_output_tokens {
         tbl.set("max_output_tokens", max)?;
@@ -58,11 +57,8 @@ fn model_info_table(lua: &Lua, model: &Model) -> LuaResult<Table> {
 ///
 /// @param spec string `"provider/id"`, as listed by `available()`.
 /// @return (table|nil, string|nil) `{spec, id, provider, provider_display,
-///   tier, family, context_window, max_output_tokens?, supports_thinking,
+///   tier, context_window, max_output_tokens?, supports_thinking,
 ///   supports_vision}`, or nil and an error.
-///
-///   `family` is `"generic"`, `"claude"`, `"gpt"`, `"gemini"`, `"glm"` or
-///   `"synthetic"`.
 /// @example
 /// local m, err = theodore.model.info("ollama/qwen3")
 #[lua_fn]

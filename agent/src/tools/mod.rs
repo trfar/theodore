@@ -51,7 +51,7 @@ use crate::permissions::PermissionManager;
 use crate::prompt::ResolvedPrompts;
 use crate::{AgentConfig, AgentMode, EventSender, SharedBuf};
 use config::{ModelPolicy, ToolOutputLines};
-use providers::{Model, ModelFamily, ModelTier};
+use providers::{Model, ModelTier};
 use providers::RequestOptions;
 use providers::provider::Provider;
 use storage::id::{ProjectId, SessionRef};
@@ -231,7 +231,7 @@ impl RequestTools {
             audience: ToolAudience::MAIN,
         };
         let definitions = registry
-            .described_definitions(vars, &ctx, model.supports_tool_examples(), background)
+            .described_definitions(vars, &ctx, background)
             .await;
         Self {
             definitions,
@@ -652,8 +652,6 @@ pub fn interpreter_ctx(
                 id: "qwen3".into(),
                 provider: "ollama".into(),
                 tier: ModelTier::Medium,
-                family: ModelFamily::Generic,
-                supports_tool_examples_override: None,
                 thinking_override: None,
                 supports_vision_override: None,
                 max_output_tokens: None,

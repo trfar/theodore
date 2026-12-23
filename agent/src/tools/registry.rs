@@ -513,9 +513,8 @@ impl ToolRegistry {
         &self,
         vars: &Vars,
         ctx: &DescriptionContext,
-        supports_examples: bool,
     ) -> Value {
-        self.definitions_with_background(vars, ctx, supports_examples, true)
+        self.definitions_with_background(vars, ctx, true)
     }
 
     /// `background` is whether the session can move calls to the background.
@@ -525,20 +524,12 @@ impl ToolRegistry {
         &self,
         vars: &Vars,
         ctx: &DescriptionContext,
-        supports_examples: bool,
         background: bool,
     ) -> Value {
         let snapshot = self.tools.load();
         let offered = snapshot.iter().filter_map(|entry| {
             let schema = offered_schema(entry, ctx, background)?;
-            Some(definition(
-                entry,
-                schema,
-                None,
-                vars,
-                ctx,
-                supports_examples,
-            ))
+            Some(definition(entry, schema, None, vars, ctx))
         });
         Value::Array(offered.collect())
     }
@@ -551,7 +542,6 @@ impl ToolRegistry {
         &self,
         vars: &Vars,
         ctx: &DescriptionContext<'_>,
-        supports_examples: bool,
         background: bool,
     ) -> Value {
         let snapshot = self.tools.load_full();
@@ -564,14 +554,7 @@ impl ToolRegistry {
                 Some(asked) => asked.await,
                 None => None,
             };
-            out.push(definition(
-                entry,
-                schema,
-                described,
-                vars,
-                ctx,
-                supports_examples,
-            ));
+            out.push(definition(entry, schema, described, vars, ctx));
         }
         Value::Array(out)
     }
@@ -617,7 +600,6 @@ fn definition(
     described: Option<String>,
     vars: &Vars,
     ctx: &DescriptionContext,
-    supports_examples: bool,
 ) -> Value {
     let description = described.map_or_else(|| entry.tool.description(ctx), Cow::Owned);
     let description = vars.apply(&description).into_owned();
@@ -626,17 +608,19 @@ fn definition(
         "description": description,
         "input_schema": sanitize_tool_input_schema(schema),
     });
-    if let Some(examples) = entry.tool.examples() {
-        if supports_examples {
-            def["input_examples"] = examples;
-        } else if let Some(text) = format_examples_as_text(&examples) {
-            let merged = format!("{}\n\n{}", def["description"].as_str().unwrap_or(""), text);
-            def["description"] = Value::String(merged);
-        }
+    if let Some(examples) = entry.tool.examples()
+        && let Some(text) = format_examples_as_text(&examples)
+    {
+        let merged = format!("{}\n\n{}", def["description"].as_str().unwrap_or(""), text);
+        def["description"] = Value::String(merged);
     }
     def
 }
 
+/// Render examples as text appended to the tool's description. A `code`
+/// string is shown verbatim; a structured example (the tool's input shape,
+/// such as `batch`'s `{tool_calls = {...}}`) is serialised to JSON so the
+/// model still sees a concrete call to copy.
 fn format_examples_as_text(examples: &Value) -> Option<String> {
     let arr = examples.as_array()?;
     if arr.is_empty() {
@@ -647,6 +631,10 @@ fn format_examples_as_text(examples: &Value) -> Option<String> {
         if let Some(code) = ex.get("code").and_then(|c| c.as_str()) {
             text.push_str("\n```\n");
             text.push_str(code);
+            text.push_str("\n```");
+        } else if ex.is_object() {
+            text.push_str("\n```json\n");
+            text.push_str(&serde_json::to_string_pretty(ex).ok()?);
             text.push_str("\n```");
         }
     }

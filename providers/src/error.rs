@@ -8,7 +8,7 @@
 use std::{io, time::Duration};
 
 use reqwest::Response;
-use serde_json::Value;
+
 use tokio::sync::mpsc::error::SendError;
 
 use crate::{
@@ -31,10 +31,6 @@ const NETWORK_ERROR_MESSAGE: &str = "connection error, check your network";
 const THINKING_UNBOUND: &str = "bound to a different conversation";
 const UNREADABLE_BODY_MESSAGE: &str = "unable to read error body";
 const RETRY_AFTER_HEADER: &str = "retry-after";
-/// The request field a server names when it refuses reasoning summaries. Every
-/// Responses implementation spells the rejection with a different `code`, so
-/// the field is the only stable part of the answer.
-const REASONING_SUMMARY_PARAM: &str = "reasoning.summary";
 /// How a server refuses a body it will not take. OpenAI, Azure and LiteLLM
 /// answer 400, and servers that validate with pydantic, like vLLM, answer 422.
 /// Auth, permission, billing and routing failures have statuses of their own,
@@ -326,20 +322,6 @@ impl AgentError {
             && message
                 .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
                 .any(|word| word == param)
-    }
-
-    pub fn is_unsupported_reasoning_summary(&self) -> bool {
-        let Self::Api { message, .. } = self else {
-            return false;
-        };
-        let Ok(body) = serde_json::from_str::<Value>(message) else {
-            return false;
-        };
-        let error = &body["error"];
-        error["param"].as_str() == Some(REASONING_SUMMARY_PARAM)
-            || error["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(REASONING_SUMMARY_PARAM))
     }
 
     pub fn user_message(&self) -> String {

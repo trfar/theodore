@@ -352,7 +352,7 @@ pub async fn prompt(
             filter: &ToolFilter::All,
             audience: ToolAudience::MAIN,
         };
-        let defs = reg.described_definitions(&vars, &ctx, true, true).await;
+        let defs = reg.described_definitions(&vars, &ctx, true).await;
         if names {
             for name in defs
                 .as_array()

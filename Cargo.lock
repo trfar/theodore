@@ -3858,6 +3858,7 @@ dependencies = [
  "futures",
  "image",
  "jiff",
+ "jsonrepair",
  "reqwest",
  "rustls",
  "rustls-native-certs",

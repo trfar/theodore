@@ -1058,71 +1058,6 @@ pub const THINKING_USAGE: &str =
 /// caps. Explicit user budgets never go through this.
 pub(crate) const FALLBACK_MAX_THINKING_BUDGET: u32 = 32_768;
 
-/// First Claude version that speaks adaptive thinking. Opus got there a
-/// generation early, at 4.7; the other families joined at 5.
-const ADAPTIVE_SINCE: (u32, u32) = (5, 0);
-const ADAPTIVE_SINCE_OPUS: (u32, u32) = (4, 7);
-/// From 5 on every Claude model thinks when `thinking` is left out. Opus 5.5,
-/// Fable and Mythos can't turn it off at all, and for the rest a low effort
-/// is advised over `disabled`, which can make Opus 5 write its tool calls as
-/// plain text.
-const THINKS_BY_DEFAULT_SINCE: (u32, u32) = (5, 0);
-const OPUS: &str = "opus";
-const CLAUDE: &str = "claude";
-const SNAPSHOT_DATE_LEN: usize = "20250514".len();
-
-/// `claude-opus-4.7` -> `("opus", (4, 7))`, `claude-opus-5-1m` -> `("opus", (5, 0))`.
-/// Every gateway dresses the id up its own way, so any char that is not
-/// a letter or digit splits the id, and we read what follows the `claude` word.
-/// Old ids put the version first (`claude-3-5-sonnet`), and a numeric family
-/// tells us there is no modern version to read.
-fn claude_version(model_id: &str) -> Option<(&str, (u32, u32))> {
-    let mut tokens = model_id
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .skip_while(|token| *token != CLAUDE)
-        .skip(1);
-    let family = tokens.next().filter(|f| f.parse::<u32>().is_err())?;
-    let major = tokens.next().and_then(version_number)?;
-    let minor = tokens.next().and_then(version_number).unwrap_or(0);
-    Some((family, (major, minor)))
-}
-
-/// Snapshot dates can sit right where the minor goes (`claude-opus-4-20250514`).
-/// We once read that date as the minor, and Opus 4 looked newer than 4.7.
-fn version_number(token: &str) -> Option<u32> {
-    token
-        .parse()
-        .ok()
-        .filter(|_| token.len() < SNAPSHOT_DATE_LEN)
-}
-
-/// Models from [`ADAPTIVE_SINCE`] on reject `type: "enabled"` with a 400. A
-/// version check, not an allowlist, so future releases and new families work
-/// automatically. Reads the id, not the provider, so a gateway serving Claude
-/// is covered too.
-fn requires_adaptive(model_id: &str) -> bool {
-    claude_version(model_id).is_some_and(|(family, version)| {
-        let since = if family == OPUS {
-            ADAPTIVE_SINCE_OPUS
-        } else {
-            ADAPTIVE_SINCE
-        };
-        version >= since
-    })
-}
-
-/// Read off the id like [`requires_adaptive`], so `off` is gone for these
-/// models on every provider that serves them.
-pub(crate) fn thinks_by_default(model_id: &str) -> bool {
-    claude_version(model_id).is_some_and(|(_, version)| version >= THINKS_BY_DEFAULT_SINCE)
-}
-
-/// The releases that made thinking adaptive-only also reject any sampling
-/// parameter (`top_p`, `temperature`) with a 400, even with thinking off.
-pub(crate) fn rejects_sampling(model_id: &str) -> bool {
-    requires_adaptive(model_id)
-}
-
 /// The model's own spelling of each thinking mode, parsed and validated by
 /// project-config. Turning one into wire bytes is this crate's job, see
 /// [`declared_fragment`].
@@ -1339,7 +1274,7 @@ impl ThinkingConfig {
         if config == Self::Adaptive && fields.is_some_and(|fields| !fields.levels.is_empty()) {
             return config;
         }
-        model.thinking_sent(config)
+        config
     }
 
     pub fn level(self) -> Option<Effort> {

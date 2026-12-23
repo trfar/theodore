@@ -890,7 +890,10 @@ fn parse_bool_like(s: &str) -> Option<bool> {
 
 fn coerce_str_to(s: &str, expected: ParamKind) -> Option<Value> {
     let trimmed = s.trim();
-    if !matches!(trimmed.as_bytes().first(), Some(b'[' | b'{')) {
+    // A model may wrap a JSON-encoded container in a markdown code fence
+    // (```json ... ```); the backtick lets `jsonrepair` skip the fence, so
+    // admit it here instead of rejecting the string before repair runs.
+    if !matches!(trimmed.as_bytes().first(), Some(b'[' | b'{' | b'`')) {
         return None;
     }
 
@@ -1063,5 +1066,47 @@ fn sanitize_required(map: &mut serde_json::Map<String, Value>) {
             map["required"] = Value::Array(Vec::new());
         }
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ParamKind, coerce_str_to};
+    use serde_json::json;
+
+    #[test]
+    fn parses_stringified_array() {
+        let v = coerce_str_to(r#"[{"tool":"read"}]"#, ParamKind::Array).unwrap();
+        assert_eq!(v, json!([{"tool": "read"}]));
+    }
+
+    #[test]
+    fn parses_fenced_array() {
+        let fenced = "```json\n[{\"tool\": \"read\"}]\n```";
+        let v = coerce_str_to(fenced, ParamKind::Array).unwrap();
+        assert_eq!(v, json!([{"tool": "read"}]));
+    }
+
+    #[test]
+    fn repairs_malformed_array() {
+        let v = coerce_str_to(r#"[{"tool": "read",},]"#, ParamKind::Array).unwrap();
+        assert_eq!(v, json!([{"tool": "read"}]));
+    }
+
+    #[test]
+    fn parses_stringified_object() {
+        let v = coerce_str_to(r#"{"a": 1}"#, ParamKind::Object).unwrap();
+        assert_eq!(v, json!({"a": 1}));
+    }
+
+    #[test]
+    fn rejects_non_json_string() {
+        assert!(coerce_str_to("just some prose", ParamKind::Array).is_none());
+    }
+
+    #[test]
+    fn rejects_wrong_type() {
+        // A stringified object asked for as an array still errors.
+        assert!(coerce_str_to(r#"{"a": 1}"#, ParamKind::Array).is_none());
     }
 }

@@ -131,8 +131,6 @@ pub struct ModelDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supports_tool_examples: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_thinking: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_thinking: Option<bool>,
@@ -140,10 +138,6 @@ pub struct ModelDef {
     pub thinking_fields: Option<ThinkingFields>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_vision: Option<bool>,
-    /// `<slug>/<model>` whose family, vision and tool examples fill the ones
-    /// this row leaves out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub like: Option<String>,
 }
 
 /// How one model spells thinking on the wire: each mode carries the JSON

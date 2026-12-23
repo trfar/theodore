@@ -721,12 +721,7 @@ async fn tools(
     };
     // A session opened from Lua is a subagent's, and a subagent never moves a
     // call itself, so it is not offered what only that needs.
-    let defs = ToolRegistry::global().definitions_with_background(
-        &vars,
-        &ctx_desc,
-        model.supports_tool_examples(),
-        false,
-    );
+    let defs = ToolRegistry::global().definitions_with_background(&vars, &ctx_desc, false);
 
     Ok((Some(json_to_lua(&lua, &defs)?), None))
 }

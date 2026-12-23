@@ -1,86 +1,45 @@
-use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
-use config::providers::Protocol;
 use storage::id::SessionRef;
 
 use super::custom::{self, THINKING_FIELD};
-use super::openai_compat::{DEFAULT_MAX_TOKENS_FIELD, OpenAiCompatConfig, OpenAiCompatProvider};
+use super::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
 use super::{ResolvedAuth, Timeouts};
 use crate::model::Model;
 use crate::provider::{BoxFuture, Provider};
 use crate::{AgentError, Message, ProviderEvent, RequestOptions, StreamResponse};
 
-/// Everything the openai codec is made of, passed whole so a new option is
-/// one more field here rather than one more argument at every call site.
-/// `Cow` throughout because the fields land in an [`OpenAiCompatConfig`],
-/// which the native providers fill with `&'static str`.
-pub struct CodecOptions {
-    pub protocol: Protocol,
-    /// Never empty: it is the key
-    /// [`config::providers::configured_base_url`] looks the user's
-    /// `<SLUG>_BASE_URL` and `providers.toml` origin up under.
-    pub slug: Cow<'static, str>,
-    /// The origin the declaration itself names, and the weakest of the three
-    /// (see [`OpenAiCompatProvider::base_url`]): the user's env var and
-    /// `providers.toml` beat it.
-    pub base_url: Cow<'static, str>,
-    /// A log label, the slug by default.
-    pub provider_name: Cow<'static, str>,
-    pub system_prefix: Option<String>,
-}
-
-impl CodecOptions {
-    /// Everything but the protocol and the slug behaves as a plain openai
-    /// endpoint, so a caller states only what it differs on.
-    pub fn new(protocol: Protocol, slug: impl Into<Cow<'static, str>>) -> Self {
-        let slug = slug.into();
-        Self {
-            protocol,
-            base_url: Cow::Borrowed(""),
-            provider_name: slug.clone(),
-            slug,
-            system_prefix: None,
-        }
-    }
-}
-
-/// Where a declaration's wire options become the compat layer's, so
+/// The one place a declaration becomes the compat layer's config, so
 /// `max_tokens_field` and `include_stream_usage` pick up their defaults in one
 /// place.
-fn compat_config(options: &CodecOptions) -> OpenAiCompatConfig {
+fn compat_config(slug: String) -> OpenAiCompatConfig {
     OpenAiCompatConfig {
-        slug: options.slug.clone(),
-        base_url: options.base_url.clone(),
-        max_tokens_field: Cow::Borrowed(DEFAULT_MAX_TOKENS_FIELD),
+        slug: slug.clone(),
+        base_url: String::new(),
+        max_tokens_field: "max_tokens".to_owned(),
         include_stream_usage: true,
-        provider_name: options.provider_name.clone(),
+        provider_name: slug,
     }
 }
 
-/// The one place a protocol picks its codec. Every codec here honours
-/// `system_prefix`.
 pub fn build(
-    options: CodecOptions,
+    slug: String,
     auth: Arc<Mutex<ResolvedAuth>>,
     timeouts: Timeouts,
 ) -> Box<dyn Provider> {
-    let _ = options.protocol;
     Box::new(CompatProvider {
-        compat: OpenAiCompatProvider::new(compat_config(&options), timeouts),
+        compat: OpenAiCompatProvider::new(compat_config(slug), timeouts),
         auth,
-        system_prefix: options.system_prefix,
     })
 }
 
 pub(crate) struct CompatProvider {
     compat: OpenAiCompatProvider,
     auth: Arc<Mutex<ResolvedAuth>>,
-    system_prefix: Option<String>,
 }
 
 impl CompatProvider {
@@ -120,16 +79,7 @@ impl Provider for CompatProvider {
     ) -> BoxFuture<'a, Result<StreamResponse, AgentError>> {
         Box::pin(async move {
             let auth = self.auth.lock().unwrap().clone();
-            let mut buf = String::new();
-            let system = super::with_prefix(&self.system_prefix, system, &mut buf);
-            let mut body = self.compat.build_body(
-                model,
-                messages,
-                system,
-                tools,
-                opts.thinking,
-                auth.top_p,
-            );
+            let mut body = self.compat.build_body(model, messages, system, tools, auth.top_p);
             opts.thinking.apply_thinking(&mut body, model);
             let _ = session_id;
             self.stream_chat(model, &HeaderMap::new(), body, event_tx, &auth)

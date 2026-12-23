@@ -13,7 +13,7 @@ use agent::tools::ToolRegistry;
 use config::project::{self, ProjectDecision, TrustAnswer, TrustMode, policy_grant};
 use config::{Config, TheodoreConfig, load_env_files, load_permissions};
 use lua::{InitFiles, Interaction, PackPlan, PackReport, PluginHost};
-use providers::model::{Model, ModelFamily, ModelTier};
+use providers::model::{Model, ModelTier};
 use storage::StateDir;
 use ui::{OpenSession, RunOutcome};
 
@@ -31,8 +31,6 @@ fn placeholder_model() -> Model {
         id: "placeholder".to_string(),
         provider: Arc::from("placeholder"),
         tier: ModelTier::Medium,
-        family: ModelFamily::Generic,
-        supports_tool_examples_override: None,
         thinking_override: None,
         supports_vision_override: None,
         max_output_tokens: None,

@@ -18,9 +18,7 @@ use crate::ThinkingConfig;
 use crate::model_registry;
 use crate::providers::custom;
 use crate::spec::ProviderSpec;
-use crate::types::{
-    FALLBACK_MAX_THINKING_BUDGET, thinks_by_default,
-};
+use crate::types::FALLBACK_MAX_THINKING_BUDGET;
 pub use config::providers::ModelTier;
 use config::providers::ThinkingFields;
 
@@ -81,30 +79,6 @@ impl ModelInfo {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelFamily {
-    Claude,
-    Generic,
-    Gemini,
-    Glm,
-    Gpt,
-    Synthetic,
-}
-
-impl ModelFamily {
-    pub fn supports_tool_examples(self) -> bool {
-        matches!(
-            self,
-            ModelFamily::Claude | ModelFamily::Gpt | ModelFamily::Synthetic
-        )
-    }
-
-    pub fn supports_vision(self) -> bool {
-        matches!(self, Self::Claude | Self::Gpt | Self::Gemini)
-    }
-}
-
 /// One model as a declaration states it, whoever declared it: a row of a
 /// plugin's `models` table or a `providers.toml` model. Keyed by prefix, see
 /// [`lookup_entry`].
@@ -122,8 +96,6 @@ pub struct ModelEntry {
     #[serde(default)]
     pub tier: ModelTier,
     #[serde(default)]
-    pub supports_tool_examples: Option<bool>,
-    #[serde(default)]
     pub supports_thinking: Option<bool>,
     #[serde(default)]
     pub requires_thinking: bool,
@@ -131,7 +103,7 @@ pub struct ModelEntry {
     #[serde(default)]
     pub supports_vision: Option<bool>,
     /// `None` when the provider never published one. A plugin row that leaves
-    /// it out takes its provider's, see [`crate::plugin::ProviderDecl`].
+    /// it out takes its provider's.
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
     /// `None` for a `providers.toml` model that leaves it to discovery. A
@@ -140,60 +112,12 @@ pub struct ModelEntry {
     pub context_window: Option<u32>,
     #[serde(default)]
     pub thinking_fields: Option<ThinkingFields>,
-    /// `None` speaks the family of the spec the row is served through.
-    #[serde(default)]
-    pub family: Option<ModelFamily>,
     /// The model its tier resolves to when nothing else picked one.
     #[serde(default)]
     pub default: bool,
-    /// `<slug>/<model>` this row is a copy of, see [`ModelEntry::inherit_like`].
-    #[serde(default)]
-    pub like: Option<String>,
-}
-
-/// What `like` lends: how a model behaves, which holds wherever it is served.
-/// Limits, price and thinking describe one deployment and the wire it speaks,
-/// so they stay with the row that borrows.
-#[derive(Debug)]
-pub(crate) struct Capabilities {
-    pub(crate) family: ModelFamily,
-    pub(crate) supports_vision: Option<bool>,
-    pub(crate) supports_tool_examples: Option<bool>,
-}
-
-impl Capabilities {
-    /// `target` is `<slug>/<model>` on any provider
-    /// [`custom::base_spec`] answers for. Since no provider curates a model
-    /// table, capabilities are resolved from the base spec's family.
-    pub(crate) fn like(target: &str) -> Option<Self> {
-        let (slug, _model_id) = target.split_once('/')?;
-        let spec = custom::base_spec(slug)?;
-        Some(Self {
-            family: spec.family,
-            supports_vision: None,
-            supports_tool_examples: None,
-        })
-    }
 }
 
 impl ModelEntry {
-    /// Fills the capabilities this row leaves out from the row its `like`
-    /// names. False when `like` names no row Project knows.
-    pub(crate) fn inherit_like(&mut self) -> bool {
-        let Some(target) = &self.like else {
-            return true;
-        };
-        let Some(borrowed) = Capabilities::like(target) else {
-            return false;
-        };
-        self.family = self.family.or(Some(borrowed.family));
-        self.supports_vision = self.supports_vision.or(borrowed.supports_vision);
-        self.supports_tool_examples = self
-            .supports_tool_examples
-            .or(borrowed.supports_tool_examples);
-        true
-    }
-
     /// The row as the model `id`, served through `base`. A limit the row
     /// leaves out is the base's fallback, while an unstated flag stays
     /// unstated, so discovery and the spec still get to answer it.
@@ -202,8 +126,6 @@ impl ModelEntry {
             id,
             provider: Arc::from(slug),
             tier: self.tier,
-            family: self.family.unwrap_or(base.family),
-            supports_tool_examples_override: self.supports_tool_examples,
             thinking_override: ThinkingSupport::from_flags(
                 self.supports_thinking,
                 self.requires_thinking,
@@ -258,10 +180,7 @@ pub struct Model {
     pub id: String,
     pub provider: Arc<str>,
     pub tier: ModelTier,
-    pub family: ModelFamily,
-    pub supports_tool_examples_override: Option<bool>,
-    /// Resolved thinking support, used by gateway providers (e.g. Aperture)
-    /// that stream through a native provider chosen at runtime. `None` falls
+    /// Resolved thinking support from the declaration. `None` falls
     /// back to discovery, then the provider spec.
     pub thinking_override: Option<ThinkingSupport>,
     pub supports_vision_override: Option<bool>,
@@ -277,10 +196,6 @@ pub struct Model {
 }
 
 impl Model {
-    pub(crate) fn effective_thinking_fields(&self) -> Option<&ThinkingFields> {
-        self.thinking_fields.as_deref()
-    }
-
     pub fn supports_thinking(&self) -> bool {
         if let Some(thinking) = self.thinking_override {
             return thinking != ThinkingSupport::No;
@@ -293,31 +208,12 @@ impl Model {
             .unwrap_or(spec.supports_thinking)
     }
 
-    /// A model that spells its own `off` keeps it: the id rule only covers an
-    /// `off` that would go out as nothing.
     pub fn requires_thinking(&self) -> bool {
         self.thinking_override == Some(ThinkingSupport::Required)
-            || (thinks_by_default(&self.id)
-                && self
-                    .effective_thinking_fields()
-                    .is_none_or(|fields| fields.off.is_none()))
-    }
-
-    /// The level `adaptive` is sent as for this model, or `None` where the
-    /// API picks the depth itself. Such a level is all `adaptive` is here, so
-    /// the ladder leaves the row out.
-    pub fn adaptive_effort(&self) -> Option<Effort> {
-        self.thinking_sent(ThinkingConfig::Adaptive).level()
-    }
-
-    /// What the request carries for `choice`. Every provider takes the choice
-    /// as it is.
-    pub(crate) fn thinking_sent(&self, choice: ThinkingConfig) -> ThinkingConfig {
-        choice
     }
 
     /// Vision support, most specific first: the per-model override, then
-    /// discovery, then the family default. Checked under the model's own slug
+    /// discovery. Checked under the model's own slug
     /// too, since a custom slug can be discovered after its `Model` is built.
     pub fn supports_vision(&self) -> bool {
         if let Some(vision) = self.supports_vision_override {
@@ -331,21 +227,16 @@ impl Model {
             return found;
         }
         let Some(spec) = custom::base_spec(&self.provider) else {
-            return self.family.supports_vision();
+            return false;
         };
-        discovered(spec.slug).unwrap_or_else(|| self.family.supports_vision())
-    }
-
-    pub fn supports_tool_examples(&self) -> bool {
-        self.supports_tool_examples_override
-            .unwrap_or_else(|| self.family.supports_tool_examples())
+        discovered(spec.slug).unwrap_or(false)
     }
 
     /// The `max_tokens` this request should carry.
     ///
     /// The turn budget is clamped on read rather than where it is set, because
-    /// providers that resolve limits per request (catalog) rewrite
-    /// `max_output_tokens` on the way out, long after the budget was sized.
+    /// a caller trimming the cap rewrites `max_output_tokens` on the way out,
+    /// long after the budget was sized.
     /// Doing it here means such a provider only has to report the cap it knows,
     /// and cannot send a budget its endpoint never offered by forgetting to
     /// re-apply the trim.
@@ -358,8 +249,7 @@ impl Model {
 
     /// Half the *declared* output window, which is what an effort level is a
     /// percentage of. `None` when the window is unknown: callers must then let
-    /// budgets through unclamped. Providers cap further only where the API
-    /// documents a hard limit (currently just Google).
+    /// budgets through unclamped.
     ///
     /// Blind to the turn budget on purpose. A turn budget is what one request
     /// may spend, not what the model can do, so resolving `high` against it
@@ -380,7 +270,8 @@ impl Model {
             return Vec::new();
         }
         let declared = self
-            .effective_thinking_fields()
+            .thinking_fields
+            .as_deref()
             .filter(|fields| !fields.levels.is_empty() || fields.adaptive.is_some());
         let max = self
             .max_thinking_budget()
@@ -425,8 +316,7 @@ impl Model {
 
     /// Ceiling for the thinking one *request* may ask for: half the
     /// `max_tokens` it carries, so the answer always has room after the
-    /// thinking, and no dialect is handed a budget its own `max_tokens` refuses
-    /// (Anthropic 400s when the two meet).
+    /// thinking.
     pub fn thinking_ceiling(&self) -> Option<u32> {
         self.output_tokens().map(|n| n / 2)
     }

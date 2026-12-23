@@ -51,23 +51,28 @@ pub fn user_agent() -> &'static str {
 }
 
 /// Decode a tool call's JSON arguments. Empty arguments are valid, since a
-/// tool without parameters sends none. `Err` carries why the arguments are
-/// not JSON, which dispatch reports instead of validating an empty object.
+/// tool without parameters sends none. Models sometimes wrap the JSON in a
+/// markdown code fence or emit slightly malformed JSON (trailing commas,
+/// unescaped quotes, missing braces), so a plain `serde_json` parse is tried
+/// first and `jsonrepair` — which skips fences and repairs the rest — is the
+/// fallback. `Err` carries why the arguments are still not JSON, which
+/// dispatch reports instead of validating an empty object.
 pub(crate) fn parse_tool_input(tool: &str, arguments: &str) -> Result<Value, String> {
     let arguments = arguments.trim();
     if arguments.is_empty() {
         return Ok(Value::Object(Default::default()));
     }
-    match serde_json::from_str(arguments) {
-        Ok(input) => {
-            debug!(tool = %tool, json = %arguments, "tool input JSON");
-            Ok(input)
-        }
-        Err(e) => {
-            warn!(error = %e, tool = %tool, json = %arguments, "malformed tool JSON");
-            Err(e.to_string())
-        }
+    if let Ok(input) = serde_json::from_str(arguments) {
+        debug!(tool = %tool, json = %arguments, "tool input JSON");
+        return Ok(input);
     }
+    if let Ok(input) = jsonrepair::loads(arguments, &jsonrepair::Options::default()) {
+        warn!(tool = %tool, json = %arguments, "repaired malformed tool JSON");
+        return Ok(input);
+    }
+    let error = serde_json::from_str::<Value>(arguments).unwrap_err();
+    warn!(error = %error, tool = %tool, json = %arguments, "malformed tool JSON");
+    Err(error.to_string())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -197,19 +202,6 @@ fn header_error(slug: &str, error: &HeaderError) -> AgentError {
     }
 }
 
-pub(crate) fn with_prefix<'a>(
-    prefix: &Option<String>,
-    system: &'a str,
-    buf: &'a mut String,
-) -> &'a str {
-    match prefix {
-        Some(p) => {
-            *buf = format!("{p}\n\n{system}");
-            buf
-        }
-        None => system,
-    }
-}
 
 #[derive(Deserialize)]
 pub(crate) struct SseErrorPayload {
@@ -488,3 +480,49 @@ impl KeyPool {
         &self.key
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tool_input;
+    use serde_json::json;
+
+    #[test]
+    fn parses_valid_json() {
+        let input = parse_tool_input("batch", r#"{"tool_calls":[{"tool":"read"}]}"#).unwrap();
+        assert_eq!(input, json!({"tool_calls": [{"tool": "read"}]}));
+    }
+
+    #[test]
+    fn empty_arguments_become_empty_object() {
+        assert_eq!(parse_tool_input("batch", "").unwrap(), json!({}));
+        assert_eq!(parse_tool_input("batch", "   ").unwrap(), json!({}));
+    }
+
+    #[test]
+    fn repairs_trailing_comma() {
+        let input = parse_tool_input("batch", r#"{"tool_calls": [{"tool": "read",}],}"#).unwrap();
+        assert_eq!(input, json!({"tool_calls": [{"tool": "read"}]}));
+    }
+
+    #[test]
+    fn strips_markdown_fence() {
+        let fenced = "```json\n{\"tool_calls\": [{\"tool\": \"read\"}]}\n```";
+        let input = parse_tool_input("batch", fenced).unwrap();
+        assert_eq!(input, json!({"tool_calls": [{"tool": "read"}]}));
+    }
+
+    #[test]
+    fn rejects_unrepairable_json() {
+        assert!(parse_tool_input("batch", "{unclosed").is_err());
+    }
+
+    #[test]
+    fn prose_becomes_a_string_for_schema_to_reject() {
+        // jsonrepair quotes bare prose; the schema validator then reports
+        // "expected object, got string" with the preview, which is clearer
+        // than the old generic "not valid JSON".
+        let v = parse_tool_input("batch", "not json at all").unwrap();
+        assert_eq!(v, json!("not json at all"));
+    }
+}
+

@@ -1,17 +1,16 @@
 use std::sync::{Arc, LazyLock, Mutex};
 
 use config::providers::{
-    ModelDef, Protocol, ProviderDef, ProvidersConfig, ThinkingFields, resolve_api_key_env,
+    ModelDef, ProviderDef, ProvidersConfig, ThinkingFields, resolve_api_key_env,
     resolve_base_url, resolve_protocol,
 };
 use storage::blocking;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::codec::CodecOptions;
 use super::{KeyPool, ResolvedAuth};
 use crate::AgentError;
-use crate::model::{Model, ModelEntry, ModelFamily, ModelInfo, ModelTier};
+use crate::model::{Model, ModelEntry, ModelInfo, ModelTier};
 use crate::model_registry::{self, DeclaredTiers};
 use crate::provider::{ModelBatch, Provider, ProviderStatus};
 use crate::providers::Timeouts;
@@ -19,13 +18,12 @@ use crate::spec::ProviderSpec;
 
 pub(crate) const THINKING_FIELD: &str = "thinking";
 
-/// The base spec an `openai`-protocol declaration borrows its fallbacks and
-/// family from. No slug is registered under this row: a declaration states its
+/// The base spec an `openai`-protocol declaration borrows its fallbacks
+/// from. No slug is registered under this row: a declaration states its
 /// own slug, and this answers only the generic wire defaults.
 pub(crate) const OPENAI_BASE_SPEC: ProviderSpec = ProviderSpec {
     slug: "openai",
     display_name: "OpenAI-compatible",
-    family: ModelFamily::Generic,
     supports_thinking: false,
     accepts_arbitrary_models: true,
     fallback_max_output: Some(16_384),
@@ -84,17 +82,14 @@ fn create_from(
     pool: &KeyPool,
     timeouts: Timeouts,
 ) -> Result<Box<dyn Provider>, AgentError> {
-    let protocol = def.protocol.ok_or_else(|| unknown_provider(slug))?;
+    def.protocol.ok_or_else(|| unknown_provider(slug))?;
     let resolved = ResolvedAuth::bearer(slug, pool.current())?
         .with_base_url(resolve_base_url(slug, Some(def)));
     let auth = Arc::new(Mutex::new(resolved));
 
-    // No `base_url`: the auth above already put the configured origin in
-    // `auth.base_url`, which outranks anything the config could carry here, so
-    // restating it would be the same string twice. The slug is what matters,
-    // since that is how the compat layer finds `<SLUG>_BASE_URL` at all.
-    let options = CodecOptions::new(protocol, slug.to_owned());
-    Ok(super::codec::build(options, auth, timeouts))
+    // The slug is what matters, since that is how the compat layer finds
+    // `<SLUG>_BASE_URL` at all.
+    Ok(super::codec::build(slug.to_owned(), auth, timeouts))
 }
 
 pub fn lookup_model(slug: &str, model_id: &str) -> Option<Model> {
@@ -110,16 +105,13 @@ impl From<&ModelDef> for ModelEntry {
         Self {
             prefixes: vec![def.id.clone()],
             tier: def.tier,
-            supports_tool_examples: def.supports_tool_examples,
             supports_thinking: def.supports_thinking,
             requires_thinking: def.requires_thinking.unwrap_or(false),
             supports_vision: def.supports_vision,
             max_output_tokens: def.max_output_tokens,
             context_window: def.context_window,
             thinking_fields: def.thinking_fields.clone(),
-            family: None,
             default: false,
-            like: def.like.clone(),
         }
     }
 }
@@ -141,52 +133,33 @@ fn model_from_def(
         .unwrap_or_default();
     let discovered = model_registry::discovered(slug, model_id);
     let discovered = discovered.as_ref();
-    // What the endpoint says it serves outranks the row `like` borrows from.
+    // What the endpoint says it serves outranks the row's own declaration.
     if row.supports_vision.is_none() {
         row.supports_vision = discovered.and_then(|d| d.supports_vision);
-    }
-    if !row.inherit_like() {
-        warn!(
-            slug,
-            model = model_id,
-            like = row.like.as_deref(),
-            "like names no model Project knows, ignoring"
-        );
     }
     if row.max_output_tokens.is_none() {
         row.max_output_tokens = discovered.and_then(|d| d.max_output_tokens);
     }
-    // Same precedence as the builtin path ([`Model::from_base`]): a proxy that
+    // Same precedence as the declared path: a proxy that
     // answers /v1/models with its real cap wins over the fallback window.
     if row.context_window.is_none() {
         row.context_window = discovered.and_then(|d| d.context_window);
     }
     // Resolved here rather than left to `Model::supports_thinking`, which would
     // reach the same spec through `custom::base_spec` and so re-read
-    // providers.toml on every call, and would answer from whatever the builtin
-    // slug discovered for a colliding model id.
+    // providers.toml on every call.
     row.supports_thinking = row
         .supports_thinking
         // Spelling out how a model thinks is as good as saying that it does.
         .or_else(|| row.thinking_fields.as_ref().map(|_| true))
         .or(Some(base.supports_thinking));
-    // Only the openai chat path merges the fragments into the body: the
-    // responses path has no thinking wiring yet. Anywhere else they would
-    // vanish without a trace.
-    row.thinking_fields = match row.thinking_fields.take() {
-        Some(fields) if def.protocol == Some(Protocol::Openai) => Some(fields),
-        Some(_) => {
-            warn!(
-                slug,
-                model = model_id,
-                protocol = ?def.protocol,
-                "thinking_fields only applies to openai-protocol providers, ignoring"
-            );
-            None
-        }
-        None if def.protocol == Some(Protocol::Openai) => Some(UNDECLARED_THINKING_FIELDS.clone()),
-        None => None,
-    };
+    // A declaration's own fields win; otherwise the undeclared default
+    // spells `off` the way a chat-completions endpoint expects it.
+    row.thinking_fields = Some(
+        row.thinking_fields
+            .take()
+            .unwrap_or_else(|| UNDECLARED_THINKING_FIELDS.clone()),
+    );
     row.to_model(slug, base, model_id.to_string())
 }
 
