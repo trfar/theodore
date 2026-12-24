@@ -30,23 +30,26 @@ output, and dead ends out of your context window.
 
 ## Install
 
+No Rust toolchain needed. The installer downloads the prebuilt `td` binary
+(macOS arm64 and Intel, Linux, Windows), verifies its checksum, puts it in
+`~/.local/bin` (adding that to your shell's `PATH` if needed), and seeds
+`~/.config/theodore/providers.toml` from the example if you don't have one yet:
+
 ```sh
-cargo install --locked --git https://github.com/trfar/theodore.git td
+curl -fsSL https://raw.githubusercontent.com/trfar/theodore/main/install.sh | sh
 ```
 
-Or, from a clone of this repo:
+Then run `td auth login` (or edit the seeded `providers.toml`) and `td` in a
+project. `td update` / `td rollback` keep the install current.
 
-```sh
-cargo install --locked --path .
-```
-
-That installs the `td` binary. Prebuilt binaries are attached to each release,
-and `td update` / `td rollback` keep your install current.
+Prefer building from source? `cargo install --locked --git
+https://github.com/trfar/theodore.git td`, or from a clone: `cargo install
+--locked --path .`
 
 ## Configure
 
-Providers and models live in `~/.config/theodore/providers.toml`. Copy the
-[`providers.toml.example`](./providers.toml.example) there and point a provider
+Providers and models live in `~/.config/theodore/providers.toml` (seeded by
+the installer; `td auth login` creates it on a source build). Point a provider
 at your engine or a cloud API:
 
 ```toml

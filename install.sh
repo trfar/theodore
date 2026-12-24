@@ -10,12 +10,12 @@ github_curl() {
         curl -fsSL \
             -H "Authorization: Bearer ${token}" \
             -H "Accept: application/vnd.github+json" \
-            -H "User-Agent: project-install" \
+            -H "User-Agent: theodore-install" \
             "$@"
     else
         curl -fsSL \
             -H "Accept: application/vnd.github+json" \
-            -H "User-Agent: project-install" \
+            -H "User-Agent: theodore-install" \
             "$@"
     fi
 }
@@ -37,7 +37,7 @@ latest_tag() {
 default_install_dir() {
     if is_windows; then
         if [ -n "${LOCALAPPDATA:-}" ]; then
-            printf '%s\n' "${LOCALAPPDATA}/project"
+            printf '%s\n' "${LOCALAPPDATA}/theodore"
         else
             printf '%s\n' "${HOME}/.local/bin"
         fi
@@ -61,6 +61,30 @@ warn_path() {
     fi
     echo "note: ${dir} is not in PATH; add it to your shell config, e.g.:"
     echo "  export PATH=\"${dir}:\$PATH\""
+}
+
+# ~/.local/bin is not on macOS's default PATH, so persist it for the user's
+# shell instead of only warning. Idempotent: an exact-match line is left alone.
+ensure_path() {
+    dir="$1"
+    if path_has_dir "${dir}"; then
+        return 0
+    fi
+    case "${SHELL:-}" in
+        */zsh)  rc="${HOME}/.zshrc" ;;
+        */bash) rc="${HOME}/.bashrc" ;;
+        *) warn_path "${dir}"; return 0 ;;
+    esac
+    line="export PATH=\"${dir}:\$PATH\""
+    if [ -f "${rc}" ] && grep -Fqx "${line}" "${rc}" 2>/dev/null; then
+        echo "note: ${dir} already in ${rc} (open a new terminal to use ${BINARY})"
+        return 0
+    fi
+    if printf '\n%s\n' "${line}" >> "${rc}" 2>/dev/null; then
+        echo "added ${dir} to PATH in ${rc} (open a new terminal, or: source ${rc})"
+    else
+        warn_path "${dir}"
+    fi
 }
 
 warn_shadowed() {
@@ -126,21 +150,26 @@ main() {
         bin_name="${BINARY}"
     fi
 
-    INSTALL_DIR="${PROJECT_INSTALL_DIR:-$(default_install_dir)}"
+    # THEODORE_INSTALL_DIR is what `td update` sets; PROJECT_INSTALL_DIR is the
+    # pre-rename spelling, kept so old scripts keep working.
+    INSTALL_DIR="${THEODORE_INSTALL_DIR:-${PROJECT_INSTALL_DIR:-$(default_install_dir)}}"
 
     tag="${1:-$(latest_tag)}"
     [ -n "${tag}" ] || err "failed to determine latest release tag"
 
-    url="https://github.com/${REPO}/releases/download/${tag}/${BINARY}-${tag}-${target}.${archive_ext}"
+    archive="${BINARY}-${tag}-${target}.${archive_ext}"
+    url="https://github.com/${REPO}/releases/download/${tag}/${archive}"
     tmp="$(mktemp -d)"
     trap 'rm -rf "${tmp}"' EXIT
 
     echo "downloading ${BINARY} ${tag} for ${target}..."
+    github_curl "${url}" -o "${tmp}/${archive}"
+    verify_checksum "${tmp}/${archive}" "${archive}" "${tag}"
+
     if [ "${archive_ext}" = "zip" ]; then
-        github_curl "${url}" -o "${tmp}/project.zip"
-        unzip -qo "${tmp}/project.zip" -d "${tmp}"
+        unzip -qo "${tmp}/${archive}" -d "${tmp}"
     else
-        github_curl "${url}" | tar xz -C "${tmp}"
+        tar xz -f "${tmp}/${archive}" -C "${tmp}"
     fi
 
     [ -f "${tmp}/${bin_name}" ] || err "archive did not contain ${bin_name}"
@@ -157,20 +186,78 @@ main() {
             mkdir -p "$1"
             mv "$2" "$3"
             chmod +x "$3"
-        ' project-install "${INSTALL_DIR}" "${tmp}/${bin_name}" "${dest}"
+        ' theodore-install "${INSTALL_DIR}" "${tmp}/${bin_name}" "${dest}"
     else
-        err "cannot write to ${INSTALL_DIR} (set PROJECT_INSTALL_DIR to a writable directory)"
+        err "cannot write to ${INSTALL_DIR} (set THEODORE_INSTALL_DIR to a writable directory)"
     fi
 
     echo "${BINARY} ${tag} installed to ${dest}"
 
+    seed_config "${tag}"
+
     if is_windows; then
         add_windows_user_path "${INSTALL_DIR}"
     else
-        warn_path "${INSTALL_DIR}"
+        ensure_path "${INSTALL_DIR}"
         warn_shadowed "${dest}"
     fi
     echo ""
+}
+
+# Best-effort: a missing sha256sums.txt or hasher warns and installs anyway,
+# but a present checksum that does not match aborts the install.
+verify_checksum() {
+    file="$1"
+    name="$2"
+    tag="$3"
+    if command -v sha256sum > /dev/null 2>&1; then
+        hasher="sha256sum"
+    elif command -v shasum > /dev/null 2>&1; then
+        hasher="shasum -a 256"
+    else
+        echo "note: no sha256sum/shasum found; skipping checksum verification"
+        return 0
+    fi
+    sums="$(github_curl "https://github.com/${REPO}/releases/download/${tag}/sha256sums.txt" 2>/dev/null || true)"
+    [ -n "${sums}" ] || { echo "note: no sha256sums.txt for ${tag}; skipping checksum verification"; return 0; }
+    expected="$(printf '%s\n' "${sums}" | awk -v n="${name}" '$2 == n || $2 == "*" n { print $1; exit }')"
+    [ -n "${expected}" ] || { echo "note: no checksum listed for ${name}; skipping verification"; return 0; }
+    actual="$(${hasher} "${file}" | awk '{ print $1 }')"
+    if [ "${actual}" != "${expected}" ]; then
+        err "checksum mismatch for ${name} (expected ${expected}, got ${actual})"
+    fi
+    echo "checksum verified"
+}
+
+# Create the config dir and seed providers.toml from the release's example,
+# unless one already exists: `td update` re-runs this script and must never
+# clobber a user's providers. A failed download only warns; the binary
+# creates the dir itself on first run either way.
+config_dir_for() {
+    if is_windows; then
+        [ -n "${APPDATA:-}" ] && printf '%s/theodore\n' "${APPDATA}" || return 1
+    elif [ "$(uname -s)" = "Linux" ] && [ -n "${XDG_CONFIG_HOME:-}" ]; then
+        printf '%s/theodore\n' "${XDG_CONFIG_HOME}"
+    else
+        printf '%s/.config/theodore\n' "${HOME}"
+    fi
+}
+
+seed_config() {
+    tag="$1"
+    [ -n "${HOME:-}" ] || return 0
+    cfg="$(config_dir_for)" || return 0
+    mkdir -p "${cfg}" 2>/dev/null || return 0
+    [ -e "${cfg}/providers.toml" ] && return 0
+    echo "seeding ${cfg}/providers.toml from the ${tag} example..."
+    if curl -fsSL "https://raw.githubusercontent.com/${REPO}/${tag}/providers.toml.example" \
+            -o "${cfg}/.providers.toml.tmp" 2>/dev/null; then
+        mv "${cfg}/.providers.toml.tmp" "${cfg}/providers.toml"
+        echo "edit ${cfg}/providers.toml, or run: ${BINARY} auth login"
+    else
+        rm -f "${cfg}/.providers.toml.tmp"
+        echo "note: could not download providers.toml.example; run: ${BINARY} auth login"
+    fi
 }
 
 need_cmd() {
