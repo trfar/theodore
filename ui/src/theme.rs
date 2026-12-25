@@ -192,7 +192,22 @@ fn user_themes_dir() -> Option<PathBuf> {
 }
 
 pub fn all_theme_names() -> Vec<String> {
-    BUNDLED_THEMES.iter().map(|e| e.name.to_owned()).collect()
+    let mut names: Vec<String> = BUNDLED_THEMES.iter().map(|e| e.name.to_owned()).collect();
+    if let Some(dir) = user_themes_dir()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let mut user: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "toml"))
+            .filter_map(|entry| {
+                entry.path().file_stem().map(|stem| stem.to_string_lossy().into_owned())
+            })
+            .filter(|name| !names.contains(name))
+            .collect();
+        user.sort();
+        names.extend(user);
+    }
+    names
 }
 
 pub fn persist_theme(name: &str) {
