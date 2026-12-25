@@ -106,7 +106,7 @@ impl From<&config::ProviderConfig> for Timeouts {
 }
 
 /// The credentials and the headers that ride with them: what a plugin's
-/// `auth` hook or a provider's own login produced, with `[<slug>.headers]`
+/// `auth` hook or a provider's own key produced, with `[<slug>.headers]`
 /// over the top. Kept by name in a [`HeaderMap`], so nothing can append a
 /// second copy of a header (see [`crate::headers`]).
 #[derive(Clone)]
@@ -432,42 +432,38 @@ fn sse_error(error: SseError) -> AgentError {
     }
 }
 
-/// Resolves a provider's API key from env, saved credentials, or config.
+/// Sent when no key source has one. Local engines ignore the header, so the
+/// value only needs to be non-empty; a server that enforces auth rejects it.
+const PLACEHOLDER_KEY: &str = "local";
+
+/// Resolves a provider's API key from env or `providers.toml`.
 #[derive(Clone, Debug)]
 pub struct KeyPool {
     key: String,
 }
 
 impl KeyPool {
-    pub fn resolve(slug: &str, env_var: &str) -> Result<Self, AgentError> {
+    /// Always succeeds: a declaration with no key anywhere falls back to a
+    /// placeholder, because local engines ignore the Authorization header.
+    pub fn resolve(slug: &str, env_var: &str) -> Self {
         if let Some(key) = Self::key_from_env(env_var) {
             debug!(slug, "resolved API key from env");
-            return Ok(Self { key });
-        }
-        if let Some(key) = Self::key_from_file(slug) {
-            debug!(slug, "resolved API key from saved credentials");
-            return Ok(Self { key });
+            return Self { key };
         }
         if let Some(key) = Self::key_from_config(slug) {
             debug!(slug, "resolved API key from providers.toml");
-            return Ok(Self { key });
+            return Self { key };
         }
-        Err(AgentError::Config {
-            message: format!(
-                "{env_var} not set and no saved credentials for '{slug}': run `project auth login {slug}`"
-            ),
-        })
+        debug!(slug, "no key found, using placeholder for local engine");
+        Self {
+            key: PLACEHOLDER_KEY.to_owned(),
+        }
     }
 
     fn key_from_env(env_var: &str) -> Option<String> {
         let raw = std::env::var(env_var).ok()?;
         let key = raw.split(',').next()?.trim().to_string();
         (!key.is_empty()).then_some(key)
-    }
-
-    fn key_from_file(slug: &str) -> Option<String> {
-        let dir = storage::StateDir::resolve().ok()?;
-        storage::auth::load_provider_credentials(&dir, slug).map(|c| c.api_key)
     }
 
     fn key_from_config(slug: &str) -> Option<String> {

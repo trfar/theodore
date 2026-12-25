@@ -41,8 +41,7 @@ enum Budget {
     /// left running overnight should still be there in the morning.
     Transient,
     /// Unbounded: the server named the moment to come back, so waiting it out
-    /// is what it asked for. Anthropic's Claude Code workspace limits arrive
-    /// this way and clear on their own.
+    /// is what it asked for, and the limit clears on its own.
     HintedRateLimit,
     /// Bounded: a 429 with no `Retry-After` is how a spend cap reads, and that
     /// one does not clear until the next billing period, so retrying is
@@ -52,7 +51,7 @@ enum Budget {
     Timeout,
     /// Bounded, on the same limit as [`Self::RateLimit`] but its own counter.
     ///
-    /// "Could not connect" is ambiguous: a cloud provider whose edge is down
+    /// "Could not connect" is ambiguous: a server whose process is down
     /// reads exactly like a local server nobody started. We bound it because
     /// nothing listening is by far the more common cause, and a typo in a
     /// `base_url` has to end in an error rather than a run that never stops
@@ -83,7 +82,7 @@ impl Budget {
 }
 
 /// How patient a run is with a provider that keeps failing. Read from user
-/// config, because a rate limited cloud endpoint and a local llama.cpp want
+/// config, because a rate limited endpoint and a local llama.cpp want
 /// very different numbers.
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {

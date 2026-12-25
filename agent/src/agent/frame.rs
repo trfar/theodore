@@ -107,7 +107,7 @@ pub struct HostPrompt {
 }
 
 impl HostPrompt {
-    /// Empty text counts as unset, because the claude-agent-sdk sends
+    /// Empty text counts as unset, because SDK callers send
     /// `--system-prompt ""` when its caller gave none.
     pub fn new(replace: Option<&str>, append: Option<&str>) -> Self {
         let set = |text: Option<&str>| text.filter(|text| !text.is_empty()).map(String::from);

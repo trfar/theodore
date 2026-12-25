@@ -15,7 +15,7 @@ use config::{load_env_files, load_permissions, Config};
 use lua::{DiscoveredPackage, InitFiles, Interaction, PluginHost};
 use storage::StateDir;
 
-use crate::cli::{AuthAction, Cli, Command, MigrateAction, SessionAction, TrustAction};
+use crate::cli::{Cli, Command, MigrateAction, SessionAction, TrustAction};
 use crate::project_trust;
 use crate::setup;
 use crate::update;
@@ -213,17 +213,6 @@ pub async fn dispatch(mut cli: Cli) -> Result<()> {
         TrustMode::Consult
     };
     match cli.command.take() {
-        Some(Command::Auth { action }) => {
-            let storage = StateDir::resolve().context("resolve data directory")?;
-            let _host = cli_stack(cli.no_plugins, cli.no_jit, trust_mode).await?;
-            match action {
-                AuthAction::Login { provider } => {
-                    subcmd::auth_login(provider.as_deref(), &storage).await?
-                }
-                AuthAction::Logout { provider } => subcmd::auth_logout(&provider, &storage).await?,
-                AuthAction::Status => subcmd::auth_status(&storage).await?,
-            }
-        }
         Some(Command::Index { path }) => {
             subcmd::index(&path, cli.no_plugins, cli.no_jit, trust_mode).await?;
         }

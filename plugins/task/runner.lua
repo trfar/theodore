@@ -76,7 +76,7 @@ local schema = {
 if opts.allow_model then
   schema.properties.model = {
     type = "string",
-    description = 'Exact model spec, e.g. "ollama/glm-5.2". You tell project the model; project will not guess. Overrides model_tier.',
+    description = 'Exact model spec, e.g. "radiance/Qwen4-35B-A3B". You tell project the model; project will not guess. Overrides model_tier.',
   }
 end
 

@@ -21,7 +21,6 @@ use crate::repaint::{Cadence, Dirty, Watch};
 const TITLE: &str = " Models ";
 const RECENT_SECTION: &str = "Recent";
 const LOADING_NOTICE: &str = "loading models...";
-const NO_KEY_LABEL: &str = "no key";
 const OFFLINE_LABEL: &str = "offline";
 const FALLBACK_LABEL: &str = "fallback";
 const CURRENT_MARK: &str = "● ";
@@ -65,7 +64,6 @@ fn provider_row(
     status: Option<&ProviderStatus>,
 ) -> ModelEntry {
     let (status, needs_setup) = match status {
-        Some(ProviderStatus::MissingKey) => (Some(NO_KEY_LABEL), true),
         Some(ProviderStatus::Failed(_)) if count == 0 => (Some(OFFLINE_LABEL), true),
         Some(ProviderStatus::Failed(_)) => (Some(FALLBACK_LABEL), false),
         Some(ProviderStatus::Live) | None => (None, false),
@@ -94,7 +92,7 @@ pub enum ModelPickerAction {
     /// saves [`ModelPicker::expanded_providers`].
     Folded,
     /// Enter on a provider that cannot serve models until it is set up.
-    Login(String),
+    Setup(String),
     Close,
 }
 
@@ -422,7 +420,7 @@ impl ModelPicker {
             };
             let slug = entry.provider.clone();
             if key.code == KeyCode::Enter && entry.needs_setup {
-                return ModelPickerAction::Login(slug);
+                return ModelPickerAction::Setup(slug);
             }
             return self.toggle_fold(slug);
         }

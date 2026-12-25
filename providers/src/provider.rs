@@ -63,7 +63,7 @@ pub fn from_model_fallback(model: &mut Model, timeouts: Timeouts) -> Box<dyn Pro
 
 struct UnconfiguredProvider;
 
-const NOT_CONFIGURED: &str = "no provider configured: run /login or `project auth login`";
+const NOT_CONFIGURED: &str = "no provider configured: declare one in providers.toml";
 
 impl Provider for UnconfiguredProvider {
     fn stream_message<'a>(
@@ -116,8 +116,6 @@ pub enum ProviderStatus {
     Live,
     /// The listing failed with this warning; any models are a static fallback.
     Failed(String),
-    /// A `providers.toml` entry with no key to call it with.
-    MissingKey,
 }
 
 pub(crate) fn provider_of(spec: &str) -> &str {

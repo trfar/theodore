@@ -1,4 +1,4 @@
-//! The prefix every request of a session shares. Anthropic binds each thinking
+//! The prefix every request of a session shares. Engines bind each thinking
 //! block to the `system`, `tools` and messages before it, and any provider
 //! with prefix caching pays a full miss when they change. So a session keeps
 //! one frame, and later changes are told to the model instead of edited in.

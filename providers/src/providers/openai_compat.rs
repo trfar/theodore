@@ -60,8 +60,8 @@ pub(crate) struct OpenAiCompatProvider {
     stream_timeout: Duration,
     /// Env / `providers.toml` override, resolved once at construction. The
     /// static compat default stays the last resort because it can be more
-    /// specific than the inventory one (`http://localhost:11434/v1` vs the
-    /// bare ollama host). Request-time `auth.base_url` still wins (custom,
+    /// specific than the inventory one (`http://localhost:1024/v1` vs the
+    /// bare host). Request-time `auth.base_url` still wins (custom,
     /// local, dynamic).
     resolved_base_url: Option<String>,
 }
@@ -368,8 +368,7 @@ pub fn convert_messages(messages: &[Message], system: &str) -> Vec<Value> {
 
                 if !text.is_empty() || !tool_calls.is_empty() || !reasoning_text.is_empty() {
                     // Always emit string `content` (""): some OpenAI-compatible
-                    // backends (e.g. Cloudflare Workers AI gpt-oss) reject
-                    // omitted/null content on assistant tool-call messages.
+                    // backends reject omitted/null content on assistant tool-call messages.
                     let mut msg_obj = json!({"role": "assistant", "content": text});
                     if !reasoning_text.is_empty() {
                         msg_obj["reasoning_content"] = Value::String(reasoning_text);

@@ -1,11 +1,11 @@
 //! Non-interactive (headless) mode: `project "prompt" --print`.
 //!
-//! Wire format intentionally matches Claude Code so existing scripts work
-//! unchanged. Keep `PrintResult` fields a strict subset of theirs. `StreamJson`
+//! Wire format follows the SDK shape so existing scripts work
+//! unchanged. Keep `PrintResult` fields a strict subset of the SDK's. `StreamJson`
 //! is JSONL with the same shape, `Text` prints the raw response only.
 //!
-//! We adopt new fields when Claude Code adds them but never invent our own.
-//! Check their docs before changing anything here.
+//! We adopt new fields when the SDK adds them but never invent our own.
+//! Check the SDK docs before changing anything here.
 
 use std::io::{self, Read};
 use std::mem;
@@ -120,7 +120,7 @@ struct UserMessage<'a> {
     content: &'a Value,
 }
 
-/// Claude Code has no event for this, so it takes the SDK's shape. Without it
+/// The wire format has no event for this, so it takes the SDK's shape. Without it
 /// a woken turn's assistant messages follow the last turn's with nothing
 /// between them that says what woke it.
 #[derive(Serialize)]

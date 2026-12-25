@@ -8,7 +8,7 @@ pub(crate) mod help_modal;
 pub mod input;
 pub mod keybindings;
 pub(crate) mod list_picker;
-pub(crate) mod login_picker;
+pub(crate) mod provider_editor;
 pub(crate) mod lua_float;
 pub mod messages;
 pub(crate) mod modal;

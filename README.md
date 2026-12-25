@@ -39,8 +39,8 @@ No Rust toolchain needed. The installer downloads the prebuilt `td` binary
 curl -fsSL https://raw.githubusercontent.com/trfar/theodore/main/install.sh | sh
 ```
 
-Then run `td auth login` (or edit the seeded `providers.toml`) and `td` in a
-project. `td update` / `td rollback` keep the install current.
+Then edit the seeded `providers.toml` to point at your engine, and run `td` in
+a project. `td update` / `td rollback` keep the install current.
 
 Prefer building from source? `cargo install --locked --git
 https://github.com/trfar/theodore.git td`, or from a clone: `cargo install
@@ -49,8 +49,8 @@ https://github.com/trfar/theodore.git td`, or from a clone: `cargo install
 ## Configure
 
 Providers and models live in `~/.config/theodore/providers.toml` (seeded by
-the installer; `td auth login` creates it on a source build). Point a provider
-at your engine or a cloud API:
+the installer; `td` creates the directory on a source build). Point a provider
+at your local inference engine:
 
 ```toml
 [radiance]

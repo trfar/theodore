@@ -1382,7 +1382,7 @@ impl AgentConfig {
 #[derive(Debug, Clone, ConfigSection)]
 #[config(section = "provider", fields_only)]
 pub struct ProviderConfig {
-    #[config(ty = "String", desc = "Default model identifier (e.g. `ollama/qwen3`)")]
+    #[config(ty = "String", desc = "Default model identifier (e.g. `radiance/Qwen4-35B-A3B`)")]
     pub default_model: Option<String>,
 
     #[config(

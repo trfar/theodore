@@ -108,7 +108,7 @@ impl BtwRequest {
             .and_then(|f| f.prefix())
             .unwrap_or(BTW_FALLBACK_SYSTEM)
             .to_owned();
-        // Anthropic keys its cache on tools, system, then messages under one
+        // Servers key their prefix cache on tools, system, then messages under one
         // thinking setting, so the request repeats the session's tools and
         // thinking (`tool_choice: none` would void it). A resumed session has
         // no wire before its first run, and a switched model has no cache to

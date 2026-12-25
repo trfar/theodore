@@ -12,7 +12,6 @@ use providers::model::Model;
 
 const INSTRUCTION_FILES: &[&str] = &[
     "AGENTS.md",
-    "CLAUDE.md",
     ".github/copilot-instructions.md",
     "COPILOT.md",
     ".cursorrules",

@@ -86,7 +86,7 @@ fn fallback_model(provider_config: &ProviderConfig) -> Result<Model> {
             ""
         };
         eyre!(
-            "no provider available - set an API key, run `td auth login`, or use -m to specify a model{policy_note}"
+            "no provider available - declare one in providers.toml, or use -m to specify a model{policy_note}"
         )
     })
 }

@@ -28,7 +28,7 @@ use crate::text_buffer::{Mark, RuleSet, VirtTextPos};
 const CWD: &str = "/tmp";
 const INPUT_HISTORY_SIZE: usize = 100;
 const PLUGIN: &str = "bench";
-const PROVIDER: &str = "ollama";
+const PROVIDER: &str = "radiance";
 const MARK_LEN: usize = 6;
 const KIND_EVERY: usize = 10;
 const GHOST: &str = "ghost";

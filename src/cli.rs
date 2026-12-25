@@ -84,7 +84,7 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Non-interactive mode. Runs the prompt and exits. Compatible with Claude Code's --print flag
+    /// Non-interactive mode. Runs the prompt and exits. Compatible with the SDK's --print flag
     #[arg(short, long)]
     pub print: bool,
 
@@ -121,7 +121,7 @@ pub struct Cli {
     #[arg(long, value_enum, default_value_t = InputFormat::Text)]
     pub input_format: InputFormat,
 
-    /// Skip loading custom commands from .project/commands, .claude/commands, etc.
+    /// Skip loading custom commands from project and global command directories.
     #[arg(long)]
     pub no_commands: bool,
 
@@ -151,7 +151,7 @@ pub struct Cli {
     #[arg(long)]
     pub exit_on_done: bool,
 
-    /// Pre-approve tools (comma-separated). Accepts PascalCase (Claude Code) or snake_case.
+    /// Pre-approve tools (comma-separated). Accepts PascalCase or snake_case.
     #[arg(long, value_delimiter = ',', visible_alias = "allowedTools")]
     pub allowed_tools: Vec<String>,
 
@@ -198,7 +198,7 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub permission_prompt_tool: Option<String>,
 
-    // Accepted but ignored, so Claude Code SDK callers don't break.
+    // Accepted but ignored, so SDK callers don't break.
     #[arg(long, hide = true)]
     pub fallback_model: Option<String>,
     #[arg(long, hide = true)]
@@ -303,7 +303,7 @@ impl Cli {
 
     /// The one list of which run paths read which flag. Only flags whose
     /// silent drop changes what the agent does are here. Output flags like
-    /// `--verbose` stay out, because Claude Code wrappers pass them on every
+    /// `--verbose` stay out, because SDK wrappers pass them on every
     /// path. `every_visible_flag_is_placed` makes each new flag pick a side,
     /// and the matrix in `site/docs/content/cli/_index.md` is a copy by hand.
     fn scoped_flags(&self) -> [ScopedFlag; 5] {
@@ -376,11 +376,6 @@ impl Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Manage API authentication
-    Auth {
-        #[command(subcommand)]
-        action: AuthAction,
-    },
     /// List all available models
     Models,
     /// Manage sessions
@@ -489,22 +484,6 @@ pub enum SessionAction {
 pub enum MigrateAction {
     /// Move ~/.project/ to the XDG directories (project also does this on startup)
     Xdg,
-}
-
-#[derive(Subcommand)]
-pub enum AuthAction {
-    /// Authenticate with a provider (interactive if no provider specified)
-    Login {
-        /// Provider slug. Omit for interactive selection.
-        provider: Option<String>,
-    },
-    /// Remove stored credentials for a provider
-    Logout {
-        /// Provider slug
-        provider: String,
-    },
-    /// Show authentication status for all providers
-    Status,
 }
 
 fn normalize_tool_name(name: &str) -> Result<String> {

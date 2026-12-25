@@ -31,8 +31,8 @@ const NETWORK_ERROR_MESSAGE: &str = "connection error, check your network";
 const THINKING_UNBOUND: &str = "bound to a different conversation";
 const UNREADABLE_BODY_MESSAGE: &str = "unable to read error body";
 const RETRY_AFTER_HEADER: &str = "retry-after";
-/// How a server refuses a body it will not take. OpenAI, Azure and LiteLLM
-/// answer 400, and servers that validate with pydantic, like vLLM, answer 422.
+/// How a server refuses a body it will not take. Servers answer 400, and
+/// servers that validate with pydantic, like vLLM, answer 422.
 /// Auth, permission, billing and routing failures have statuses of their own,
 /// and nothing in the body causes them. There is no 413 here because every
 /// 413 reads as an overflow.
@@ -243,7 +243,6 @@ impl AgentError {
     /// Provider error formats:
     /// - OpenAI:     400 "maximum context length is X tokens"  <https://platform.openai.com/docs/guides/error-codes>
     /// - vLLM:       400 "... you requested N tokens (A in the messages, B in the completion)"
-    /// - Ollama:     400 "context length exceeded"  <https://docs.ollama.com/api/errors>
     /// - llama.cpp:  400 "exceeds the available context size"  <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-context.cpp>
     pub fn overflow(&self) -> Option<Overflow> {
         let Self::Api {
@@ -331,7 +330,7 @@ impl AgentError {
             Self::Api { status: 529, .. } => "provider is overloaded, try again later".into(),
             Self::Api { status, .. } if *status >= 500 => format!("server error ({status})"),
             Self::Api { status: 401, .. } => {
-                "authentication failed, run `project auth login` or check your API key".into()
+                "authentication failed, check the provider's API key in providers.toml".into()
             }
             Self::Api {
                 status, message, ..

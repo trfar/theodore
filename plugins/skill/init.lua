@@ -13,12 +13,10 @@ local parse_output = helpers.parse_output
 
 local PROJECT_SKILL_DIRS = {
   ".project/skills",
-  ".claude/skills",
   ".opencode/skills",
   ".agents/skills",
 }
 local GLOBAL_SKILL_DIRS = {
-  ".claude/skills",
   ".config/opencode/skills",
   ".agents/skills",
 }

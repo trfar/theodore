@@ -601,7 +601,7 @@ pub fn tool_results(results: Vec<ToolDoneEvent>) -> Message {
             source: source.clone(),
         }));
     }
-    // Anthropic wants every tool_result before other content in the user
+    // Servers want every tool_result before other content in the user
     // message, so images go after all results.
     content.extend(images);
     Message {

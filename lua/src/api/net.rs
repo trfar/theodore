@@ -80,8 +80,8 @@ const READ_CHUNK: usize = 64 * 1024;
 const READ_IN_PROGRESS: &str = "read already in progress";
 const CONN_CLOSED: &str = "connection closed";
 /// Reserved IPv4 ranges the standard library has no predicate for. Carrier
-/// grade NAT is the one that bites: Alibaba Cloud parks its instance metadata
-/// service on it at 100.100.100.200. Then protocol assignments, benchmarking,
+/// grade NAT (100.64.0.0/10) is the one that bites: some instance metadata
+/// services park on it. Then protocol assignments, benchmarking,
 /// and everything from 240.0.0.0 up, which takes in the broadcast address.
 const RESERVED_V4_NETS: [(Ipv4Addr, u8); 4] = [
     (Ipv4Addr::new(100, 64, 0, 0), 10),

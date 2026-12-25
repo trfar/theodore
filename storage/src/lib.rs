@@ -1,8 +1,6 @@
 //! Persistent storage. `atomic_write` writes to a `tempfile` in the same
 //! directory then persists (atomic rename) for crash safety.
-//! `atomic_write_permissions` sets file mode before persist (for auth keys at 0600).
 
-pub mod auth;
 pub mod frame;
 pub mod id;
 pub mod input_history;
@@ -20,8 +18,6 @@ pub mod version;
 
 use std::fs;
 use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
@@ -33,6 +29,13 @@ use tempfile::NamedTempFile;
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use paths::state_dir;
+
+pub fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 const CANCELLED_JOIN: &str = "joined task was cancelled";
 #[cfg(windows)]
@@ -92,21 +95,6 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), StorageError> {
     persist(tmp, path)
 }
 
-pub(crate) fn atomic_write_permissions(
-    path: &Path,
-    data: &[u8],
-    mode: u32,
-) -> Result<(), StorageError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut tmp = NamedTempFile::new_in(parent)?;
-    tmp.write_all(data)?;
-    #[cfg(unix)]
-    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode))?;
-    #[cfg(not(unix))]
-    let _ = mode;
-    tmp.as_file().sync_all()?;
-    persist(tmp, path)
-}
 
 /// `into_parts` drops the auto-cleanup-on-drop guarantee, but we need the
 /// File handle closed (Windows can't rename an open file) and tempfile's

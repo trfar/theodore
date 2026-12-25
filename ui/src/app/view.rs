@@ -63,7 +63,7 @@ impl App {
             | KeyboardOwner::RewindPicker
             | KeyboardOwner::ThemePicker
             | KeyboardOwner::ModelPicker
-            | KeyboardOwner::LoginPicker => picker,
+            | KeyboardOwner::ProviderEditor => picker,
             KeyboardOwner::Alert
             | KeyboardOwner::PackReview
             | KeyboardOwner::PlanForm
@@ -360,10 +360,10 @@ impl App {
                 self.model_picker.view(frame, full),
             );
         }
-        if self.login_picker.is_open() {
+        if self.provider_editor.is_open() {
             record(
-                KeyboardOwner::LoginPicker,
-                self.login_picker.view(frame, full),
+                KeyboardOwner::ProviderEditor,
+                self.provider_editor.view(frame, full),
             );
         }
 

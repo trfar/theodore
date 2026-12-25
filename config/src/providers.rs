@@ -228,15 +228,14 @@ pub struct ProviderDef {
     pub discover_models: bool,
     /// Extra HTTP headers sent with every request to this provider. Values
     /// expand `${VAR}` from the environment, so gateway credentials (e.g.
-    /// Cloudflare Access service tokens in front of a private endpoint) never
-    /// land in the config file:
+    /// service tokens in front of a private endpoint) never land in the
+    /// config file:
     ///
     /// ```toml
     /// [acme]
     /// base_url = "https://gw.internal/acme"
     /// [acme.headers]
-    /// CF-Access-Client-Id = "${CF_ACCESS_CLIENT_ID}"
-    /// CF-Access-Client-Secret = "${CF_ACCESS_CLIENT_SECRET}"
+    /// X-Api-Key = "${ACME_API_KEY}"
     /// ```
     ///
     /// A same-name header (case-insensitive) replaces whatever project, the
@@ -352,7 +351,7 @@ pub fn resolve_api_key_env(slug: &str, def: Option<&ProviderDef>) -> String {
     format!("{}_API_KEY", slug.to_uppercase().replace('-', "_"))
 }
 
-/// The `<SLUG>_BASE_URL` env var name (e.g. `ollama` -> `OLLAMA_BASE_URL`,
+/// The `<SLUG>_BASE_URL` env var name (e.g. `radiance` -> `RADIANCE_BASE_URL`,
 /// `llama-cpp` -> `LLAMA_CPP_BASE_URL`).
 pub fn base_url_env_var(slug: &str) -> String {
     format!(

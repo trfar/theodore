@@ -1,10 +1,10 @@
 //! SDK streaming mode: `project --print --input-format stream-json`.
 //!
-//! Wire protocol matches Claude Code's SDK interface so tools like Conductor, Windsurf, and custom
+//! Wire protocol matches the SDK interface so tools like Conductor, Windsurf, and custom
 //! orchestrators work without adaptation.
 //!
 //! Per-message wire ids (`uuid`, assistant `message.id`) use `uuid::Uuid::now_v7()` to emit the
-//! hyphenated-hex UUIDv7 shape that Claude Code SDK consumers expect, rather than project's base58
+//! hyphenated-hex UUIDv7 shape that SDK consumers expect, rather than project's base58
 //! `ProjectId` canonical form.
 
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ const TOOL_NAME_MAP: &[(&str, &str)] = &[
     ("skill", "Skill"),
 ];
 
-/// Emits a hyphenated-hex UUIDv7 string for Claude Code SDK wire ids
+/// Emits a hyphenated-hex UUIDv7 string for SDK wire ids
 /// (message.id, assistant message.id).
 #[allow(clippy::disallowed_methods)]
 fn wire_uuid() -> String {
@@ -268,7 +268,7 @@ struct InboundControlCancelRequest {
     request_id: String,
 }
 
-// StreamSynth owns all Anthropic stream state. Each method returns every wire
+// StreamSynth owns all stream state. Each method returns every wire
 // event the transition needs (closing the old block, opening a new message, ...)
 // so callers never have to track block lifecycle themselves.
 
@@ -401,7 +401,7 @@ impl StreamSynth {
     }
 }
 
-fn project_to_claude_tool_name(name: &str) -> &str {
+fn project_to_sdk_tool_name(name: &str) -> &str {
     TOOL_NAME_MAP
         .iter()
         .find(|(m, _)| *m == name)
@@ -614,7 +614,7 @@ pub async fn run(params: SdkParams) -> Result<Interrupt> {
     let tools: Vec<&str> = handle
         .tool_names
         .iter()
-        .map(|t| project_to_claude_tool_name(t))
+        .map(|t| project_to_sdk_tool_name(t))
         .collect();
     writer.emit_system(
         "init",
@@ -659,7 +659,7 @@ pub async fn run(params: SdkParams) -> Result<Interrupt> {
         include_partial_messages: cli.include_partial_messages,
         synth: StreamSynth::new(),
         tool_inputs: HashMap::new(),
-        tasks: SubagentTasks::new(project_to_claude_tool_name),
+        tasks: SubagentTasks::new(project_to_sdk_tool_name),
         result_text: String::new(),
         reported: TokenUsage::default(),
         run_id: None,
@@ -816,7 +816,7 @@ fn content_text(content: &Value) -> Option<String> {
     }
 }
 
-// Claude Code stream-json block shape:
+// stream-json block shape:
 // {"type":"image","source":{"type":"base64","media_type":"image/png","data":"..."}}
 // `source` deserializes straight into ImageSource; malformed blocks are skipped.
 fn content_images(content: &Value) -> Vec<ImageSource> {
@@ -1074,7 +1074,7 @@ impl EventPump {
                     let events = self.synth.tool_use(
                         &model,
                         &ts.id,
-                        project_to_claude_tool_name(&name),
+                        project_to_sdk_tool_name(&name),
                         &serde_json::to_string(&input)?,
                     );
                     self.emit_stream(events)?;
@@ -1204,7 +1204,7 @@ impl EventPump {
                         request_id: req_id,
                         request: ControlRequestInner {
                             subtype: "can_use_tool",
-                            tool_name: Some(project_to_claude_tool_name(&tool_name).into()),
+                            tool_name: Some(project_to_sdk_tool_name(&tool_name).into()),
                             input: Some(input),
                             tool_use_id: Some(id.clone()),
                         },
@@ -1248,7 +1248,7 @@ fn map_tool_names_in_content(content: &Value) -> Value {
                         && let Some(name) = block.get("name").and_then(Value::as_str)
                     {
                         let mut b = block.clone();
-                        b["name"] = Value::String(project_to_claude_tool_name(name).to_string());
+                        b["name"] = Value::String(project_to_sdk_tool_name(name).to_string());
                         return b;
                     }
                     block.clone()

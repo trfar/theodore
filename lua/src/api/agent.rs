@@ -527,7 +527,7 @@ fn unattended_answer(event: &AgentEvent) -> Option<String> {
 ///     the parent tier so you cannot escalate. Resolved by
 ///     `theodore.model.tier`, so a `/model` pick for the tier wins over the
 ///     session provider's curated default.
-///   `spec` (string?) - exact model spec string, e.g. `"claude-3-5-haiku-20241022"`.
+///   `spec` (string?) - exact model spec string, e.g. `"radiance/Qwen4-35B-A3B"`.
 ///     Takes precedence over `tier`.
 /// @return (table?, string?) Model table on success, or `(nil, err)` on failure.
 /// @example

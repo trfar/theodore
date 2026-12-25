@@ -7,9 +7,6 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use config::providers::{self, Protocol, ProviderDef, ProvidersConfig, slugify};
 use storage::StateDir;
-use storage::auth::{
-    ProviderCredentials, load_provider_credentials, save_provider_credentials,
-};
 use storage::model::persist_model;
 
 use crate::components::list_picker::{ListPicker, PickerAction, PickerItem};
@@ -18,7 +15,7 @@ use crate::components::{Overlay, chevron_span, field_line, painted_caret};
 use crate::text_buffer::TextBuffer;
 use crate::theme;
 
-const TITLE: &str = " Login ";
+const TITLE: &str = " Provider ";
 const WRAP: Wrap = Wrap { trim: true };
 
 #[derive(Clone)]
@@ -63,7 +60,6 @@ enum Step {
         input: TextBuffer,
         slug: String,
         name: String,
-        api_key_optional: bool,
     },
     EnterKey {
         input: TextBuffer,
@@ -71,7 +67,6 @@ enum Step {
         display_name: String,
         custom: Option<CustomInfo>,
         new_url: Option<String>,
-        api_key_optional: bool,
     },
     Done {
         message: String,
@@ -85,7 +80,6 @@ enum StepAction {
         display_name: String,
         custom: Option<CustomInfo>,
         new_url: Option<String>,
-        api_key_optional: bool,
     },
     GoCustomName,
     GoCustomUrl {
@@ -94,7 +88,6 @@ enum StepAction {
     GoEditEndpoint {
         slug: String,
         name: String,
-        api_key_optional: bool,
     },
     GoDone {
         message: String,
@@ -108,13 +101,13 @@ enum StepAction {
     Close,
 }
 
-pub struct LoginPicker {
+pub struct ProviderEditor {
     step: Step,
     provider_items: Vec<ProviderItem>,
     storage: Option<storage::StateDir>,
 }
 
-impl LoginPicker {
+impl ProviderEditor {
     pub fn new() -> Self {
         Self {
             step: Step::Closed,
@@ -129,7 +122,7 @@ impl LoginPicker {
             .providers
             .iter()
             .map(|(slug, def)| {
-                let has_key = load_provider_credentials(&storage, slug).is_some();
+                let has_key = def.api_key.as_deref().is_some_and(|key| !key.is_empty());
                 let has_env =
                     std::env::var(providers::resolve_api_key_env(slug, Some(def))).is_ok();
                 ProviderItem {
@@ -156,14 +149,14 @@ impl LoginPicker {
     }
 
     /// Opens on `slug`'s own setup, as Enter on its row would.
-    pub fn open_for(&mut self, storage: StateDir, slug: &str) -> LoginPickerAction {
+    pub fn open_for(&mut self, storage: StateDir, slug: &str) -> ProviderEditorAction {
         self.open(storage);
         if let Step::PickProvider(picker) = &mut self.step
             && picker.select_item_by(|item| item.slug == slug)
         {
             self.handle_key(KeyEvent::from(KeyCode::Enter))
         } else {
-            LoginPickerAction::Consumed
+            ProviderEditorAction::Consumed
         }
     }
 
@@ -180,9 +173,9 @@ impl LoginPicker {
         }
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> LoginPickerAction {
+    pub fn handle_key(&mut self, key: KeyEvent) -> ProviderEditorAction {
         let action = match &mut self.step {
-            Step::Closed => return LoginPickerAction::Consumed,
+            Step::Closed => return ProviderEditorAction::Consumed,
             Step::PickProvider(picker) => match picker.handle_key(key) {
                 PickerAction::Select(item) => {
                     if item.slug == "custom" {
@@ -195,20 +188,18 @@ impl LoginPicker {
                         StepAction::GoEditEndpoint {
                             slug,
                             name: display_name,
-                            api_key_optional: item.has_key || item.has_env,
                         }
                     }
                 }
                 PickerAction::Close => StepAction::Close,
                 PickerAction::Consumed => {
-                    return LoginPickerAction::Consumed;
+                    return ProviderEditorAction::Consumed;
                 }
             },
             Step::EditEndpoint {
                 input,
                 slug,
                 name,
-                api_key_optional,
             } => match key.code {
                 KeyCode::Enter => {
                     let base_url = input.value().trim().to_string();
@@ -228,13 +219,12 @@ impl LoginPicker {
                         display_name: name.clone(),
                         custom: None,
                         new_url,
-                        api_key_optional: *api_key_optional,
                     }
                 }
                 KeyCode::Esc => StepAction::Back,
                 _ => {
                     input.handle_key(key);
-                    return LoginPickerAction::Consumed;
+                    return ProviderEditorAction::Consumed;
                 }
             },
             Step::CustomName { input } => match key.code {
@@ -242,34 +232,33 @@ impl LoginPicker {
                     let name = input.value().trim().to_string();
                     let slug = slugify(&name);
                     if slug.is_empty() {
-                        return LoginPickerAction::Consumed;
+                        return ProviderEditorAction::Consumed;
                     }
                     StepAction::GoCustomUrl { slug }
                 }
                 KeyCode::Esc => StepAction::Back,
                 _ => {
                     input.handle_key(key);
-                    return LoginPickerAction::Consumed;
+                    return ProviderEditorAction::Consumed;
                 }
             },
             Step::CustomUrl { input, slug } => match key.code {
                 KeyCode::Enter => {
                     let base_url = input.value().trim().to_string();
                     if base_url.is_empty() {
-                        return LoginPickerAction::Consumed;
+                        return ProviderEditorAction::Consumed;
                     }
                     StepAction::GoEnterKey {
                         slug: slug.clone(),
                         display_name: format!("Custom ({})", slug),
                         custom: Some(CustomInfo { base_url }),
                         new_url: None,
-                        api_key_optional: false,
                     }
                 }
                 KeyCode::Esc => StepAction::Back,
                 _ => {
                     input.handle_key(key);
-                    return LoginPickerAction::Consumed;
+                    return ProviderEditorAction::Consumed;
                 }
             },
             Step::EnterKey {
@@ -278,16 +267,16 @@ impl LoginPicker {
                 display_name,
                 custom,
                 new_url,
-                api_key_optional,
+                ..
             } => match key.code {
                 KeyCode::Enter => {
+                    // A key is always optional: local engines ignore the
+                    // Authorization header, and an entered key lands in
+                    // providers.toml as `api_key`.
                     let api_key = input.value().trim().to_string();
-                    if api_key.is_empty() && !*api_key_optional {
-                        return LoginPickerAction::Consumed;
-                    }
                     let Some(storage) = self.storage.as_ref() else {
                         self.step = Step::Closed;
-                        return LoginPickerAction::Close;
+                        return ProviderEditorAction::Close;
                     };
                     let slug_c = slug.clone();
                     let dn_c = display_name.clone();
@@ -296,56 +285,35 @@ impl LoginPicker {
                     let new_url_c = new_url.take();
                     let url_changed = new_url_c.is_some();
 
-                    let has_key = !api_key.is_empty();
-                    if has_key {
-                        let creds = ProviderCredentials {
-                            api_key,
-                            host: None,
-                        };
-                        if let Err(e) = save_provider_credentials(&storage, &slug_c, &creds) {
-                            return self.transition(StepAction::GoDone {
-                                message: format!("Error: {e}"),
-                                model_spec: None,
-                                slug: slug_c.clone(),
-                                url_changed: false,
-                            });
-                        }
-                    }
-
                     let mut config = ProvidersConfig::load();
-
-                    if let Some(info) = &custom_c {
-                        let api_key_env =
-                            format!("{}_API_KEY", slug_c.to_uppercase().replace('-', "_"));
-                        let provider_def = ProviderDef {
+                    let mut def = if let Some(info) = &custom_c {
+                        ProviderDef {
                             display_name: Some(dn_c.clone()),
                             protocol: Some(Protocol::Openai),
                             base_url: Some(info.base_url.clone()),
-                            api_key_env: Some(api_key_env),
+                            api_key_env: Some(
+                                format!("{}_API_KEY", slug_c.to_uppercase().replace('-', "_")),
+                            ),
                             discover_models: true,
                             ..Default::default()
-                        };
-                        config.upsert(slug_c.clone(), provider_def);
-                        if let Err(e) = config.save() {
-                            return self.transition(StepAction::GoDone {
-                                message: format!("Error saving config: {e}"),
-                                model_spec: None,
-                                slug: slug_c.clone(),
-                                url_changed: false,
-                            });
                         }
-                    } else if let Some(url) = new_url_c {
-                        let mut def = config.get(&slug_c).cloned().unwrap_or_default();
+                    } else {
+                        config.get(&slug_c).cloned().unwrap_or_default()
+                    };
+                    if let Some(url) = new_url_c {
                         def.base_url = Some(url);
-                        config.upsert(slug_c.clone(), def);
-                        if let Err(e) = config.save() {
-                            return self.transition(StepAction::GoDone {
-                                message: format!("Error saving config: {e}"),
-                                model_spec: None,
-                                slug: slug_c.clone(),
-                                url_changed: false,
-                            });
-                        }
+                    }
+                    if !api_key.is_empty() {
+                        def.api_key = Some(api_key);
+                    }
+                    config.upsert(slug_c.clone(), def);
+                    if let Err(e) = config.save() {
+                        return self.transition(StepAction::GoDone {
+                            message: format!("Error saving config: {e}"),
+                            model_spec: None,
+                            slug: slug_c.clone(),
+                            url_changed: false,
+                        });
                     }
 
                     let default_model = providers::resolve_default_model(&slug_c, config.get(&slug_c));
@@ -353,13 +321,8 @@ impl LoginPicker {
                         persist_model(&storage, model);
                     }
 
-                    let verb = if has_key {
-                        "Authenticated"
-                    } else {
-                        "Configured"
-                    };
                     StepAction::GoDone {
-                        message: format!("{verb}: {dn_c}"),
+                        message: format!("Saved: {dn_c}"),
                         model_spec: default_model,
                         slug: slug_c.clone(),
                         url_changed,
@@ -368,7 +331,7 @@ impl LoginPicker {
                 KeyCode::Esc => StepAction::Back,
                 _ => {
                     input.handle_key(key);
-                    return LoginPickerAction::Consumed;
+                    return ProviderEditorAction::Consumed;
                 }
             },
             Step::Done { .. } => {
@@ -383,15 +346,14 @@ impl LoginPicker {
         self.transition(action)
     }
 
-    fn transition(&mut self, action: StepAction) -> LoginPickerAction {
+    fn transition(&mut self, action: StepAction) -> ProviderEditorAction {
         match action {
-            StepAction::None => LoginPickerAction::Consumed,
+            StepAction::None => ProviderEditorAction::Consumed,
             StepAction::GoEnterKey {
                 slug,
                 display_name,
                 custom,
                 new_url,
-                api_key_optional,
             } => {
                 self.step = Step::EnterKey {
                     input: TextBuffer::new(String::new()),
@@ -399,14 +361,12 @@ impl LoginPicker {
                     display_name,
                     custom,
                     new_url,
-                    api_key_optional,
                 };
-                LoginPickerAction::Consumed
+                ProviderEditorAction::Consumed
             }
             StepAction::GoEditEndpoint {
                 slug,
                 name,
-                api_key_optional,
             } => {
                 let url = providers::ProvidersConfig::load()
                     .get(&slug)
@@ -418,22 +378,21 @@ impl LoginPicker {
                     input,
                     slug,
                     name,
-                    api_key_optional,
                 };
-                LoginPickerAction::Consumed
+                ProviderEditorAction::Consumed
             }
             StepAction::GoCustomName => {
                 self.step = Step::CustomName {
                     input: TextBuffer::new(String::new()),
                 };
-                LoginPickerAction::Consumed
+                ProviderEditorAction::Consumed
             }
             StepAction::GoCustomUrl { slug } => {
                 self.step = Step::CustomUrl {
                     input: TextBuffer::new(String::new()),
                     slug,
                 };
-                LoginPickerAction::Consumed
+                ProviderEditorAction::Consumed
             }
             StepAction::GoDone {
                 message,
@@ -443,24 +402,24 @@ impl LoginPicker {
             } => {
                 self.step = Step::Done { message };
                 if let Some(spec) = model_spec {
-                    LoginPickerAction::Authenticated {
+                    ProviderEditorAction::Saved {
                         model_spec: spec,
                         slug,
                         url_changed,
                     }
                 } else {
-                    LoginPickerAction::Configured { slug }
+                    ProviderEditorAction::Configured { slug }
                 }
             }
             StepAction::Back => {
                 let mut picker = ListPicker::new();
                 picker.open(self.provider_items.clone(), TITLE);
                 self.step = Step::PickProvider(picker);
-                LoginPickerAction::Consumed
+                ProviderEditorAction::Consumed
             }
             StepAction::Close => {
                 self.step = Step::Closed;
-                LoginPickerAction::Close
+                ProviderEditorAction::Close
             }
         }
     }
@@ -493,20 +452,20 @@ impl LoginPicker {
             Step::EnterKey {
                 input,
                 display_name,
-                api_key_optional,
                 ..
             } => {
                 let title = format!(" {display_name} ");
-                let hint = if *api_key_optional {
-                    "Paste API key, or Enter to skip"
-                } else {
-                    "Paste API key, then Enter"
-                };
-                input_step_view(frame, area, &title, hint, input)
+                input_step_view(
+                    frame,
+                    area,
+                    &title,
+                    "Paste API key, or Enter to skip",
+                    input,
+                )
             }
             Step::Done { message } => {
                 let modal = Modal {
-                    title: " Login ",
+                    title: " Provider ",
                     width_percent: 50,
                     min_width: 0,
                     max_height_percent: 30,
@@ -523,7 +482,7 @@ impl LoginPicker {
     }
 }
 
-impl Overlay for LoginPicker {
+impl Overlay for ProviderEditor {
     fn is_prompting(&self) -> bool {
         false
     }
@@ -579,10 +538,10 @@ fn input_step_view(
 }
 
 #[derive(Debug)]
-pub enum LoginPickerAction {
+pub enum ProviderEditorAction {
     Consumed,
     Close,
-    Authenticated {
+    Saved {
         model_spec: String,
         slug: String,
         /// The endpoint was written to providers.toml, so the provider has to

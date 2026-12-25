@@ -556,7 +556,7 @@ impl<'h> Agent<'h> {
     /// Three kinds of switch wait for the next run. Another provider shapes
     /// history its own way (signed thinking blocks, reasoning fields). Turning
     /// thinking on mid tool loop leaves the last assistant turn without the
-    /// thinking block Anthropic then demands. And a model with other tools
+    /// thinking block the engine then demands. And a model with other tools
     /// (or without tool search) needs a new frame, which only a run start may
     /// build.
     async fn sync_model(&mut self) {
@@ -954,7 +954,7 @@ impl<'h> Agent<'h> {
         let mut rx = rx.lock().await;
         match self.cancel.race(rx.recv()).await {
             // The retry re-enters `run_loop`, whose `sync_model` adopts a
-            // provider rebuilt after a `/login`, so fresh credentials land here
+            // provider rebuilt after the editor saved, so fresh credentials land here
             // without the provider having to refresh itself.
             Ok(Some(_)) => Ok(TurnOutcome::Continue),
             _ => Err(AgentError::Cancelled),

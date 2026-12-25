@@ -226,7 +226,13 @@ fn resolve() -> Option<Paths> {
     let data = s.data_dir().join(APP_NAME);
     let (state, logs) = state_logs(&s, &data);
     Some(Paths {
-        config: s.config_dir().join(APP_NAME),
+        // The installer seeds ~/.config/theodore and the docs point there, so
+        // macOS uses it too instead of etcetera's ~/Library/Preferences.
+        config: if cfg!(target_os = "macos") {
+            s.home_dir().join(".config").join(APP_NAME)
+        } else {
+            s.config_dir().join(APP_NAME)
+        },
         data,
         state,
         logs,

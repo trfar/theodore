@@ -25,7 +25,7 @@ const CONFIG_FALLBACK_WARNING: &str = "config reload failed, using previous conf
 const MODEL_FALLBACK_WARNING: &str = "model resolution failed, keeping previous model";
 const POLICY_GRANT_NOTICE: &str = "folder trusted by trust.paths pattern";
 
-/// Backs the login picker when no model resolved; never builds a provider.
+/// Backs the provider editor when no model resolved; never builds a provider.
 fn placeholder_model() -> Model {
     Model {
         id: "placeholder".to_string(),
@@ -47,7 +47,7 @@ struct Stack {
     config: Config,
     commands: Vec<CustomCommand>,
     model: Model,
-    needs_login: bool,
+    needs_setup: bool,
 }
 
 impl Stack {
@@ -189,7 +189,7 @@ async fn build_stack(
     setup::remember_thinking(&mut config.session_defaults, launch.storage);
     let model_result =
         setup::resolve_model(cli.model.as_deref(), &config.provider, launch.storage);
-    let (model, needs_login) = match (model_result, fallback_model) {
+    let (model, needs_setup) = match (model_result, fallback_model) {
         (Ok((m, warning)), _) => {
             warnings.extend(warning);
             (m, false)
@@ -210,7 +210,7 @@ async fn build_stack(
             config,
             commands,
             model,
-            needs_login,
+            needs_setup,
         },
         super::sanitize_warnings(&warnings),
     ))
@@ -486,7 +486,7 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
                 // model will not resolve. Otherwise each tab runs on its own
                 // recorded spec.
                 model: stack.model.clone(),
-                needs_login: stack.needs_login,
+                needs_setup: stack.needs_setup,
                 commands: std::mem::take(&mut stack.commands),
                 sessions: std::mem::take(&mut tabs),
                 focused,

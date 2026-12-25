@@ -70,7 +70,7 @@ fn unknown_provider(slug: &str) -> AgentError {
 pub fn create(slug: &str, timeouts: Timeouts) -> Result<Box<dyn Provider>, AgentError> {
     let config = ProvidersConfig::load();
     let def = config.get(slug).ok_or_else(|| unknown_provider(slug))?;
-    let pool = KeyPool::resolve(slug, &resolve_api_key_env(slug, Some(def)))?;
+    let pool = KeyPool::resolve(slug, &resolve_api_key_env(slug, Some(def)));
     create_from(slug, def, &pool, timeouts)
 }
 
@@ -263,13 +263,15 @@ pub fn resolve_tier(slug: &str, tier: ModelTier) -> TierLookup {
     }
 }
 
-/// Reports each custom provider as one [`ModelBatch`]: a keyless entry as
-/// [`ProviderStatus::MissingKey`], a `discover_models` entry with its `/models`
-/// answer on top of its declared models, which stay as the fallback when the
-/// probe fails, and the rest with their declared models. Entries that need no
-/// probe go first, so a slow server holds none of them up. The declared tiers
+/// Reports each custom provider as one [`ModelBatch`]: a `discover_models`
+/// entry with its `/models` answer on top of its declared models, which stay
+/// as the fallback when the probe fails, and the rest with their declared
+/// models. Entries that need no probe go first, so a slow server holds none
+/// of them up. The declared tiers
 /// reach the registry from this same read, so tier lookups notice edits to
-/// `providers.toml`.
+/// `providers.toml`. No key is needed to probe: local engines ignore the
+/// Authorization header, and a server that enforces auth fails the probe
+/// like any other error.
 pub async fn discover_models(timeouts: Timeouts, mut emit: impl FnMut(ModelBatch)) {
     let (config, plans) = blocking(move || {
         let config = ProvidersConfig::load();
@@ -290,10 +292,6 @@ pub async fn discover_models(timeouts: Timeouts, mut emit: impl FnMut(ModelBatch
             .map(|m| format!("{slug}/{}", m.id))
             .collect();
         let status = match plan {
-            Discovery::MissingKey => {
-                models.clear();
-                ProviderStatus::MissingKey
-            }
             Discovery::Declared => ProviderStatus::Live,
             Discovery::Probe(provider) => match probe(slug, def, provider).await {
                 Ok(listed) => {
@@ -322,18 +320,17 @@ pub async fn discover_models(timeouts: Timeouts, mut emit: impl FnMut(ModelBatch
 /// `[<slug>.headers]`, so every entry is decided in the blocking job that
 /// read `providers.toml`.
 enum Discovery {
-    MissingKey,
     Declared,
     Probe(Result<Box<dyn Provider>, AgentError>),
 }
 
 impl Discovery {
     fn plan(slug: &str, def: &ProviderDef, timeouts: Timeouts) -> Self {
-        match KeyPool::resolve(slug, &resolve_api_key_env(slug, Some(def))) {
-            Err(_) => Self::MissingKey,
-            Ok(_) if !def.discover_models => Self::Declared,
-            Ok(pool) => Self::Probe(create_from(slug, def, &pool, timeouts)),
+        if !def.discover_models {
+            return Self::Declared;
         }
+        let pool = KeyPool::resolve(slug, &resolve_api_key_env(slug, Some(def)));
+        Self::Probe(create_from(slug, def, &pool, timeouts))
     }
 }
 

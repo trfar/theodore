@@ -24,7 +24,7 @@ use config::providers::ThinkingFields;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("model must be in 'provider/model' format (e.g. ollama/qwen3)")]
+    #[error("model must be in 'provider/model' format (e.g. radiance/Qwen4-35B-A3B)")]
     InvalidFormat,
     #[error("unsupported provider '{0}'")]
     UnsupportedProvider(String),

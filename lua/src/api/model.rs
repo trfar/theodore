@@ -60,7 +60,7 @@ fn model_info_table(lua: &Lua, model: &Model) -> LuaResult<Table> {
 ///   tier, context_window, max_output_tokens?, supports_thinking,
 ///   supports_vision}`, or nil and an error.
 /// @example
-/// local m, err = theodore.model.info("ollama/qwen3")
+/// local m, err = theodore.model.info("radiance/Qwen4-35B-A3B")
 #[lua_fn]
 fn info(lua: &Lua, spec: String) -> LuaResult<Pair<Table>> {
     match Model::from_spec(&spec) {
@@ -137,7 +137,7 @@ fn tier(lua: &Lua, name: String, provider: Option<String>) -> LuaResult<Pair<Tab
 ///   error.
 /// @example
 /// local m = theodore.model.get()
-/// if m.spec ~= "ollama/qwen3" then ... end
+/// if m.spec ~= "radiance/Qwen4-35B-A3B" then ... end
 /// for _, option in ipairs(m.thinking_options) do
 ///   print(option.name, option.tokens, option.sends)
 /// end
@@ -172,8 +172,8 @@ async fn available(
 ///   `fast` (boolean) Fast mode, where the model supports it.
 /// @return (table|nil, string|nil) The new state, or nil and an error.
 /// @example
-/// theodore.model.set("ollama/qwen3")
-/// theodore.model.set({ spec = "ollama/qwen3", thinking = "high" })
+/// theodore.model.set("radiance/Qwen4-35B-A3B")
+/// theodore.model.set({ spec = "radiance/Qwen4-35B-A3B", thinking = "high" })
 /// theodore.keymap.set({ "n", "i" }, "<M-t>", function() theodore.model.set({ thinking = "" }) end)
 #[lua_fn(guard = SessionSettings)]
 async fn set(

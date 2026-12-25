@@ -6,10 +6,10 @@ local DESCRIPTION =
 - Paths: absolute, relative, or ~/.
 - Oversized images are downscaled automatically (animated gif/webp keep only the first frame).]]
 
--- Anthropic rejects images over 5MB base64; 3MB raw is ~4MB encoded,
+-- Servers reject images over 5MB base64; 3MB raw is ~4MB encoded,
 -- which leaves headroom.
 local MAX_RAW_BYTES = 3 * 1024 * 1024
--- Anthropic downscales anything over 1568px on the long edge server-side
+-- Servers downscale anything over 1568px on the long edge server-side
 -- anyway, so ship fewer bytes and do it here.
 local MAX_EDGE = 1568
 -- Refuse absurdly large files up front; theodore.image.decode also enforces a

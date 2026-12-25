@@ -1,4 +1,4 @@
-//! Claude Code's task messages for headless output. Parallel subagents
+//! Task messages for headless output. Parallel subagents
 //! interleave their messages on the wire, and these tell a client which
 //! subagent said what, how far it got and how it ended.
 //!
@@ -18,9 +18,9 @@ use agent::{
 };
 use serde::Serialize;
 
-/// Claude Code's `task_type` for a subagent.
+/// The `task_type` for a subagent.
 const SUBAGENT_TASK_TYPE: &str = "local_agent";
-/// Claude Code points `output_file` at the task's output. Project keeps a
+/// The wire format points `output_file` at the task's output. Project keeps a
 /// subagent's transcript in the session, so there is no file to name.
 const NO_OUTPUT_FILE: &str = "";
 
@@ -42,7 +42,7 @@ impl TaskMessage {
     }
 }
 
-/// Claude Code names a task twice. Built from one id, so the two never differ.
+/// The wire format names a task twice. Built from one id, so the two never differ.
 #[derive(Serialize)]
 struct TaskRef {
     task_id: String,
@@ -113,7 +113,7 @@ struct Task {
     id: String,
     description: String,
     control: Arc<SessionControl>,
-    /// The last turn's context, which is how Claude Code counts a subagent's
+    /// The last turn's context, which is how a subagent's
     /// tokens.
     total_tokens: u64,
     tool_uses: u32,

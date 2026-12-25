@@ -648,9 +648,9 @@ pub fn interpreter_ctx(
     // stub when they did not, so `td index` and friends work on any config.
     static MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
         Arc::new(
-            Model::from_spec("ollama/qwen3").unwrap_or_else(|_| Model {
-                id: "qwen3".into(),
-                provider: "ollama".into(),
+            Model::from_spec("radiance/Qwen4-35B-A3B").unwrap_or_else(|_| Model {
+                id: "Qwen4-35B-A3B".into(),
+                provider: "radiance".into(),
                 tier: ModelTier::Medium,
                 thinking_override: None,
                 supports_vision_override: None,

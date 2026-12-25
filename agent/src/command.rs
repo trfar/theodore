@@ -8,8 +8,7 @@ use tracing::{debug, warn};
 
 
 const COMMANDS_DIR: &str = "commands";
-const PROJECT_COMMAND_DIRS: &[&str] = &[".project/commands", ".claude/commands"];
-const GLOBAL_THIRD_PARTY_COMMAND_DIRS: &[&str] = &[".claude/commands"];
+const PROJECT_COMMAND_DIRS: &[&str] = &[".project/commands"];
 const ARGUMENTS_PLACEHOLDER: &str = "$ARGUMENTS";
 pub const APPENDED_ARGUMENTS_LABEL: &str = "ARGUMENTS:";
 const PROJECT_SCOPE: &str = "project";
@@ -191,27 +190,14 @@ impl fmt::Display for PromptCommand<'_> {
 }
 
 pub fn discover_commands(cwd: &Path) -> Vec<CustomCommand> {
-    discover_commands_inner(
-        cwd,
-        storage::paths::home().as_deref(),
-        storage::paths::config_dir().ok().as_deref(),
-    )
+    discover_commands_inner(cwd, storage::paths::config_dir().ok().as_deref())
 }
 
-fn discover_commands_inner(
-    cwd: &Path,
-    home: Option<&Path>,
-    global_config: Option<&Path>,
-) -> Vec<CustomCommand> {
+fn discover_commands_inner(cwd: &Path, global_config: Option<&Path>) -> Vec<CustomCommand> {
     let mut commands: HashMap<String, CustomCommand> = HashMap::new();
 
     if let Some(dir) = global_config {
         scan_command_dir(&dir.join(COMMANDS_DIR), CommandScope::User, &mut commands);
-    }
-    if let Some(home) = home {
-        for dir in GLOBAL_THIRD_PARTY_COMMAND_DIRS {
-            scan_command_dir(&home.join(dir), CommandScope::User, &mut commands);
-        }
     }
 
     for dir in project_ancestor_dirs(cwd) {

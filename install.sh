@@ -253,10 +253,10 @@ seed_config() {
     if curl -fsSL "https://raw.githubusercontent.com/${REPO}/${tag}/providers.toml.example" \
             -o "${cfg}/.providers.toml.tmp" 2>/dev/null; then
         mv "${cfg}/.providers.toml.tmp" "${cfg}/providers.toml"
-        echo "edit ${cfg}/providers.toml, or run: ${BINARY} auth login"
+        echo "edit ${cfg}/providers.toml to point at your engine"
     else
         rm -f "${cfg}/.providers.toml.tmp"
-        echo "note: could not download providers.toml.example; run: ${BINARY} auth login"
+        echo "note: could not download providers.toml.example; create ${cfg}/providers.toml by hand"
     fi
 }
 

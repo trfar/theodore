@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use config::ModelPolicy;
-use storage::{StateDir, blocking};
+use storage::blocking;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
@@ -127,11 +127,11 @@ fn resolved_providers() -> Vec<String> {
 /// another, so the key itself is hashed in - it is sensitive, which is why it
 /// is hashed and never stored, and it is also what has to change for a key
 /// downgraded between runs to invalidate the cache.
-fn account_identity(dir: &StateDir, slug: &str) -> Option<String> {
-    if let Some(creds) = storage::auth::load_provider_credentials(dir, slug) {
-        return Some(creds.api_key);
-    }
+fn account_identity(slug: &str) -> Option<String> {
     let def = config::providers::ProvidersConfig::load().get(slug).cloned();
+    if let Some(key) = def.as_ref().and_then(|d| d.api_key.clone()) {
+        return Some(key);
+    }
     let env = config::providers::resolve_api_key_env(slug, def.as_ref());
     std::env::var(env).ok().filter(|key| !key.is_empty())
 }
@@ -156,13 +156,9 @@ fn digest(entries: &[(String, Option<String>)]) -> String {
 /// Identifies the credentials a discovery was taken under, so a cache written
 /// by another account or by a since-downgraded key is treated as missing.
 fn fingerprint() -> String {
-    let dir = StateDir::resolve().ok();
     let entries: Vec<(String, Option<String>)> = resolved_providers()
         .into_iter()
-        .map(|slug| {
-            let identity = dir.as_ref().and_then(|d| account_identity(d, &slug));
-            (slug, identity)
-        })
+        .map(|slug| (slug.clone(), account_identity(&slug)))
         .collect();
     digest(&entries)
 }
@@ -238,7 +234,7 @@ pub async fn fetch_all_models_cached(
     let path = cache_path();
     let fingerprint = blocking(fingerprint).await;
     let replayed = match &path {
-        Some(path) => replay(path, policy, &fingerprint, storage::auth::now_millis()).await,
+        Some(path) => replay(path, policy, &fingerprint, storage::now_millis()).await,
         None => Vec::new(),
     };
     let mut listing = Listing {
@@ -253,7 +249,7 @@ pub async fn fetch_all_models_cached(
             listing.add_live(&batch);
             let warning = match batch.status {
                 ProviderStatus::Failed(warning) => Some(warning),
-                ProviderStatus::Live | ProviderStatus::MissingKey => None,
+                ProviderStatus::Live => None,
             };
             on_update(listing.snapshot(), warning);
         },
@@ -266,7 +262,7 @@ pub async fn fetch_all_models_cached(
             path,
             &listing,
             fingerprint,
-            storage::auth::now_millis(),
+            storage::now_millis(),
         )
         .await;
     }

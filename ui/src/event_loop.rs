@@ -122,7 +122,7 @@ pub(crate) struct ShutdownReport {
 
 pub struct EventLoopParams {
     pub model: Model,
-    pub needs_login: bool,
+    pub needs_setup: bool,
     pub commands: Vec<CustomCommand>,
     pub sessions: Vec<OpenSession>,
     pub focused: usize,
@@ -886,7 +886,7 @@ impl<'t> EventLoop<'t> {
     ) -> Result<Self> {
         let EventLoopParams {
             mut model,
-            needs_login,
+            needs_setup,
             commands,
             sessions,
             focused,
@@ -935,7 +935,7 @@ impl<'t> EventLoop<'t> {
             crate::update::spawn_check();
         });
 
-        let provider: Arc<dyn Provider> = if needs_login {
+        let provider: Arc<dyn Provider> = if needs_setup {
             Arc::from(providers::provider::from_model_fallback(
                 &mut model, timeouts,
             ))
@@ -998,8 +998,8 @@ impl<'t> EventLoop<'t> {
         if exit_on_done {
             app.exit_when_done(background_wait);
         }
-        if needs_login {
-            app.login_picker.open(app.storage.clone());
+        if needs_setup {
+            app.provider_editor.open(app.storage.clone());
         }
         if let Some(notice) = startup_notice {
             app.queue_flash(notice);

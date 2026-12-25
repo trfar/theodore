@@ -42,7 +42,7 @@ use crate::components::file_picker::{FilePickerModal, FilePickerModalAction};
 use crate::components::help_modal::HelpModal;
 use crate::components::input::{InputAction, InputBox, Placeholder, Submission, sent_text};
 use crate::components::keybindings::key;
-use crate::components::login_picker::{LoginPicker, LoginPickerAction};
+use crate::components::provider_editor::{ProviderEditor, ProviderEditorAction};
 use crate::components::lua_float::FloatManager;
 use crate::components::model_picker::{ModelPicker, ModelPickerAction, PickerMemory};
 use crate::components::pack_review::{PackReview, PackReviewAction};
@@ -115,7 +115,7 @@ const QUIT_MANY_RUNNING_SUFFIX: &str = " background tasks stop if you quit again
 const RELOAD_ONE_RUNNING: &str = "1 background task would stop. /reload! reloads anyway";
 const RELOAD_MANY_RUNNING_SUFFIX: &str = " background tasks would stop. /reload! reloads anyway";
 const AUTH_EXPIRED_MSG: &str =
-    "Token expired. Run `project auth login` in another terminal, then press Enter to retry.";
+    "Token expired. Check the provider's API key in providers.toml, then press Enter to retry.";
 const FLASH_NO_PLAN: &str = "No plan file";
 const FLASH_PLAN_ACTION_LOST: &str = "The plugin host never took that plan action";
 const FLASH_PLAN_ACTION_FAILED: &str = "That plan action did not run";
@@ -231,7 +231,7 @@ enum KeyboardOwner {
     RewindPicker,
     ThemePicker,
     ModelPicker,
-    LoginPicker,
+    ProviderEditor,
     /// Nothing above holds the keyboard: the chat input, or the transcript of
     /// a tab with no input. It comes last because the command palette it
     /// answers is drawn under every modal above. Window bindings, global
@@ -432,7 +432,7 @@ pub struct App {
     pub(super) command_palette: CommandPalette,
     pub(super) theme_picker: ThemePicker,
     pub(super) model_picker: ModelPicker,
-    pub(super) login_picker: LoginPicker,
+    pub(super) provider_editor: ProviderEditor,
     pub(super) rewind_picker: RewindPicker,
     pub(super) alert_modal: AlertModal,
     pub(super) help_modal: HelpModal,
@@ -582,7 +582,7 @@ impl App {
             command_palette: CommandPalette::new(custom_commands, lua_command_reader),
             theme_picker: ThemePicker::new(),
             model_picker: ModelPicker::new(available_models).sharing(picker_memory),
-            login_picker: LoginPicker::new(),
+            provider_editor: ProviderEditor::new(),
             rewind_picker: RewindPicker::new(),
             alert_modal: AlertModal::new(),
             help_modal: HelpModal::new(),
@@ -1503,16 +1503,16 @@ impl App {
                         .persist(move |dir| persist_expanded_providers(dir, &slugs));
                     vec![]
                 }
-                ModelPickerAction::Login(slug) => {
+                ModelPickerAction::Setup(slug) => {
                     self.model_picker.close();
-                    let action = self.login_picker.open_for(self.storage.clone(), &slug);
-                    self.handle_login_picker_action(action)
+                    let action = self.provider_editor.open_for(self.storage.clone(), &slug);
+                    self.handle_provider_editor_action(action)
                 }
                 ModelPickerAction::Close => vec![],
             }),
-            KeyboardOwner::LoginPicker => {
-                let action = self.login_picker.handle_key(key);
-                Some(self.handle_login_picker_action(action))
+            KeyboardOwner::ProviderEditor => {
+                let action = self.provider_editor.handle_key(key);
+                Some(self.handle_provider_editor_action(action))
             }
             KeyboardOwner::Chat => {
                 if key::PLAN_TOGGLE.matches(key) && self.plan_toggle_ready() {
@@ -1538,11 +1538,11 @@ impl App {
 
     /// Both ways into the login picker — its own keys, and Enter on a model
     /// picker row — land here, so the keys page always leaves as an `Action`.
-    fn handle_login_picker_action(&mut self, action: LoginPickerAction) -> Vec<Action> {
+    fn handle_provider_editor_action(&mut self, action: ProviderEditorAction) -> Vec<Action> {
         match action {
-            LoginPickerAction::Consumed => vec![],
-            LoginPickerAction::Close => vec![],
-            LoginPickerAction::Authenticated {
+            ProviderEditorAction::Consumed => vec![],
+            ProviderEditorAction::Close => vec![],
+            ProviderEditorAction::Saved {
                 model_spec,
                 slug,
                 url_changed,
@@ -1556,7 +1556,7 @@ impl App {
                 actions.push(Action::RefreshModels);
                 actions
             }
-            LoginPickerAction::Configured { slug } => {
+            ProviderEditorAction::Configured { slug } => {
                 vec![Action::RefreshProvider { slug }, Action::RefreshModels]
             }
         }
@@ -2413,7 +2413,7 @@ impl App {
             KeyboardOwner::RewindPicker => &self.rewind_picker,
             KeyboardOwner::ThemePicker => &self.theme_picker,
             KeyboardOwner::ModelPicker => &self.model_picker,
-            KeyboardOwner::LoginPicker => &self.login_picker,
+            KeyboardOwner::ProviderEditor => &self.provider_editor,
             KeyboardOwner::PlanForm
             | KeyboardOwner::FocusedSplit
             | KeyboardOwner::Queue
@@ -2435,7 +2435,7 @@ impl App {
             KeyboardOwner::RewindPicker => &mut self.rewind_picker,
             KeyboardOwner::ThemePicker => &mut self.theme_picker,
             KeyboardOwner::ModelPicker => &mut self.model_picker,
-            KeyboardOwner::LoginPicker => &mut self.login_picker,
+            KeyboardOwner::ProviderEditor => &mut self.provider_editor,
             KeyboardOwner::PlanForm
             | KeyboardOwner::FocusedSplit
             | KeyboardOwner::Queue
@@ -2665,7 +2665,7 @@ impl App {
             KeyboardOwner::RewindPicker => self.rewind_picker.handle_paste(text),
             KeyboardOwner::ThemePicker => self.theme_picker.handle_paste(text),
             KeyboardOwner::ModelPicker => self.model_picker.handle_paste(text),
-            KeyboardOwner::LoginPicker => self.login_picker.handle_paste(text),
+            KeyboardOwner::ProviderEditor => self.provider_editor.handle_paste(text),
             KeyboardOwner::Chat => {
                 let pressed = Pressed::Paste(text.to_owned());
                 if !self.dispatch_on_screen_windows(&pressed, turn)

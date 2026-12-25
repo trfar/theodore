@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
 use providers::{ContentBlock, EMPTY_RESPONSE_MARKER, Message, Model, Role};
-use storage::auth::now_millis;
+use storage::now_millis;
 use storage::frame::{LiveFacts, StoredFrame};
 use storage::id::ProjectId;
 use storage::sessions::{SessionTools, TitleSource, next_epoch};

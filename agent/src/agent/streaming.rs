@@ -18,7 +18,7 @@ use crate::{AgentError, AgentEvent, EventSender};
 
 const FUNCTIONS_PREFIX: &str = "functions.";
 /// Floor for the budget below, never applied above the model's own cap.
-/// Anthropic derives the thinking budget from `max_tokens` (half of it, at
+/// Engines derive the thinking budget from `max_tokens` (half of it, at
 /// least 1024) and rejects a request where the two are equal, so flooring the
 /// cap all the way down to 1024 would trade an overflow for a 400.
 const MIN_OUTPUT_TOKENS: u32 = 4096;
