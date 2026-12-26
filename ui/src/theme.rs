@@ -698,13 +698,24 @@ impl Theme {
             s => s,
         };
 
+        let tool_bg = style("tool_bg");
+        // Themes that never set `user_bg` (every theme shipped before this
+        // one) would otherwise paint user messages with the default style,
+        // i.e. no rectangle at all. Lift the tool background one notch
+        // toward the foreground instead, so user messages stay a step more
+        // prominent than tool calls even without an explicit entry.
+        let user_bg = match style("user_bg") {
+            explicit if explicit != Style::default() => explicit,
+            _ => brighten_bg_toward(tool_bg, color("foreground"), 0.35),
+        };
+
         Ok(Self {
             name: String::new(),
             background: color("background"),
             foreground: color("foreground"),
 
             user: style("user"),
-            user_bg: style("user_bg"),
+            user_bg,
             user_text: style_or("user_text", "assistant"),
             assistant: style("assistant"),
             assistant_prefix: style("assistant_prefix"),
@@ -714,7 +725,7 @@ impl Theme {
                 color("foreground"),
                 0.3,
             ),
-            tool_bg: style("tool_bg"),
+            tool_bg,
             tool: style("tool"),
             tool_path: style("tool_path"),
             tool_annotation: style("tool_annotation"),
@@ -883,5 +894,51 @@ fn brighten_toward(style: Style, from: Color, to: Color, t: f32) -> Style {
             lerp_u8(fb, tb, t),
         )),
         _ => style,
+    }
+}
+
+/// Background counterpart of [`brighten_toward`]: lifts `style`'s bg toward
+/// `to`, leaving styles without an RGB background untouched.
+fn brighten_bg_toward(style: Style, to: Color, t: f32) -> Style {
+    match (style.bg, to) {
+        (Some(Color::Rgb(r, g, b)), Color::Rgb(tr, tg, tb)) => style.bg(Color::Rgb(
+            lerp_u8(r, tr, t),
+            lerp_u8(g, tg, t),
+            lerp_u8(b, tb, t),
+        )),
+        _ => style,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{BUNDLED_THEMES, Theme};
+    use ratatui::style::Color;
+
+    #[test]
+    fn bundled_theme_gives_user_messages_their_own_background() {
+        let theme = Theme::from_toml(BUNDLED_THEMES[0].toml).unwrap();
+        // bg2, one step above tool_bg's bg1: user messages read as a
+        // rectangle slightly more prominent than tool calls.
+        assert_eq!(theme.user_bg.bg, Some(Color::Rgb(0x2a, 0x24, 0x22)));
+        assert_ne!(theme.user_bg.bg, theme.tool_bg.bg);
+    }
+
+    #[test]
+    fn theme_without_user_bg_lifts_the_tool_background() {
+        let toml = r##"
+            [palette]
+            background = "#171311"
+            foreground = "#e6d5c2"
+            [ui]
+            tool_bg = { bg = "#201b19" }
+        "##;
+        let theme = Theme::from_toml(toml).unwrap();
+        assert_eq!(theme.tool_bg.bg, Some(Color::Rgb(0x20, 0x1b, 0x19)));
+        // Derived, not left at the default style: a visible bg, brighter
+        // than the tool background it was lifted from.
+        let Some(Color::Rgb(r, g, b)) = theme.user_bg.bg else {
+            panic!("user_bg should derive a background from tool_bg");
+        };
+        assert!(r > 0x20 && g > 0x1b && b > 0x19);
     }
 }

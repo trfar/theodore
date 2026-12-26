@@ -113,6 +113,10 @@ mode_bash = "#43b16a"
 
 [ui]
 user = { fg = "ember" }
+# One step above tool_bg (bg1) and two above the background: user messages
+# read as the prompt the agent answered, so they stand out a little more
+# than tool calls without shouting.
+user_bg = { bg = "bg2" }
 assistant = { fg = "fg" }
 assistant_prefix = { fg = "ember" }
 thinking = { fg = "comment", modifiers = ["italic"] }

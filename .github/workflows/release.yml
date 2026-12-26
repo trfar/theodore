@@ -1,5 +1,6 @@
 # To release:
-#   git tag vX.Y.Z
+#   Bump [workspace.package] version in Cargo.toml first, then:
+#   git tag vX.Y.Z   (a two-part vX.Y tag is accepted and reads as vX.Y.0)
 #   git push origin vX.Y.Z
 name: Release
 
@@ -25,6 +26,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `td --version` and `td update` both read CARGO_PKG_VERSION, so a tag
+      # that disagrees with Cargo.toml ships a binary that reports the wrong
+      # version and re-offers (or never offers) the update. Fail before any
+      # build instead of publishing a mismatched release.
+      - name: Verify tag matches Cargo version
+        run: |
+          cargo_version="$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)"
+          tag="${GITHUB_REF_NAME#v}"
+          tag="${tag%%[-+]*}"
+          case "${tag}" in
+            *.*.*) ;;
+            *.*) tag="${tag}.0" ;;
+            *) tag="${tag}.0.0" ;;
+          esac
+          if [ "${tag}" != "${cargo_version}" ]; then
+            echo "error: tag ${GITHUB_REF_NAME} (normalized ${tag}) does not match workspace version ${cargo_version} in Cargo.toml" >&2
+            echo "Bump [workspace.package] version in Cargo.toml before tagging." >&2
+            exit 1
+          fi
+          echo "tag ${GITHUB_REF_NAME} matches Cargo version ${cargo_version}"
 
       - name: Create draft release
         run: |
