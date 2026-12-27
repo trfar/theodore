@@ -213,6 +213,7 @@ impl AgentError {
         match self {
             Self::Api { status: 429, .. } => Some(RetryKind::RateLimit),
             Self::Api { status, .. } if *status >= 500 => Some(RetryKind::Transient),
+            Self::Api { .. } if self.is_transport_bad_request() => Some(RetryKind::Connect),
             Self::Http(e) if is_connect_failure(e) => Some(RetryKind::Connect),
             Self::Io(e) if e.kind() == io::ErrorKind::ConnectionRefused => Some(RetryKind::Connect),
             Self::Io(_) | Self::Http(_) => Some(RetryKind::Transient),
@@ -225,6 +226,18 @@ impl AgentError {
             | Self::Cancelled
             | Self::EmptySummary => None,
         }
+    }
+
+    /// A 400 whose message is the bare HTTP reason phrase, `Bad Request`.
+    ///
+    /// Some servers answer a request they never got to read — the HTTP layer
+    /// stopped partway through the body, so the request never reached the
+    /// application that would judge its contents — with the status line's
+    /// reason phrase as the whole error. Nothing about the body was refused,
+    /// so the identical request on a fresh connection is the fix, and the
+    /// failure reads as a connection failure rather than a content refusal.
+    pub fn is_transport_bad_request(&self) -> bool {
+        matches!(self, Self::Api { status: 400, message, .. } if message.trim() == "Bad Request")
     }
 
     pub fn is_retryable(&self) -> bool {
@@ -300,6 +313,7 @@ impl AgentError {
         matches!(self, Self::Api { status, .. } if BODY_REFUSED_STATUSES.contains(status))
             && !self.is_context_overflow()
             && !self.is_thinking_unbound()
+            && !self.is_transport_bad_request()
     }
 
     pub fn is_auth_error(&self) -> bool {
@@ -454,5 +468,42 @@ fn parse_retry_after(value: &str) -> Option<Duration> {
     match value.trim().parse::<u64>() {
         Ok(secs) if secs > 0 => Some(Duration::from_secs(secs)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgentError;
+    use crate::retry::RetryKind;
+
+    #[test]
+    fn bare_bad_request_is_a_transport_failure_not_a_refusal() {
+        let e = AgentError::api(400, "Bad Request");
+        assert!(e.is_transport_bad_request());
+        assert!(!e.is_body_refused());
+        assert_eq!(e.retry_kind(), Some(RetryKind::Connect));
+    }
+
+    #[test]
+    fn detailed_400_stays_a_body_refusal() {
+        let e = AgentError::api(400, "messages: the model's chat template refused this conversation");
+        assert!(!e.is_transport_bad_request());
+        assert!(e.is_body_refused());
+        assert_eq!(e.retry_kind(), None);
+    }
+
+    #[test]
+    fn bad_request_phrase_in_a_longer_message_is_not_transport() {
+        let e = AgentError::api(400, "Bad Request: unknown field `foo`");
+        assert!(!e.is_transport_bad_request());
+        assert!(e.is_body_refused());
+        assert_eq!(e.retry_kind(), None);
+    }
+
+    #[test]
+    fn bad_request_phrase_on_another_status_is_not_transport() {
+        let e = AgentError::api(422, "Bad Request");
+        assert!(!e.is_transport_bad_request());
+        assert!(e.is_body_refused());
     }
 }
