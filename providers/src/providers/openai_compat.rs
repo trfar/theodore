@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -289,6 +289,16 @@ impl OpenAiCompatProvider {
 pub fn convert_messages(messages: &[Message], system: &str) -> Vec<Value> {
     let mut out = vec![json!({"role": "system", "content": system})];
 
+    let tool_names: HashMap<&str, &str> = messages
+        .iter()
+        .flat_map(|msg| {
+            msg.content.iter().filter_map(|block| match block {
+                ContentBlock::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
+                _ => None,
+            })
+        })
+        .collect();
+
     for msg in messages {
         match msg.role {
             Role::User => {
@@ -310,11 +320,15 @@ pub fn convert_messages(messages: &[Message], system: &str) -> Vec<Value> {
                             content,
                             ..
                         } => {
-                            tool_results.push(json!({
+                            let mut tool_msg = json!({
                                 "role": "tool",
                                 "tool_call_id": tool_use_id,
                                 "content": crate::types::non_empty_tool_result(content),
-                            }));
+                            });
+                            if let Some(name) = tool_names.get(tool_use_id.as_str()) {
+                                tool_msg["name"] = json!(name);
+                            }
+                            tool_results.push(tool_msg);
                         }
                         ContentBlock::ToolUse { .. }
                         | ContentBlock::Thinking { .. }
@@ -750,4 +764,99 @@ pub async fn parse_sse(
     }
 
     Ok(assistant_response(content_blocks, usage, stop_reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convert_messages;
+    use crate::{ContentBlock, Message, Role};
+    use serde_json::json;
+
+    fn assistant_tool_call(id: &str, name: &str) -> Message {
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::tool_use(id, name, json!({}))],
+            ..Default::default()
+        }
+    }
+
+    fn user_tool_result(id: &str, content: &str) -> Message {
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::tool_result(id, content, false)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tool_messages_carry_the_call_name() {
+        let wire = convert_messages(
+            &[
+                assistant_tool_call("call-1", "read"),
+                user_tool_result("call-1", "file contents"),
+            ],
+            "system",
+        );
+        assert_eq!(
+            wire[2],
+            json!({
+                "role": "tool",
+                "tool_call_id": "call-1",
+                "name": "read",
+                "content": "file contents",
+            })
+        );
+    }
+
+    #[test]
+    fn parallel_tool_results_each_get_their_own_name() {
+        let wire = convert_messages(
+            &[
+                Message {
+                    role: Role::Assistant,
+                    content: vec![
+                        ContentBlock::tool_use("call-1", "read", json!({})),
+                        ContentBlock::tool_use("call-2", "bash", json!({})),
+                    ],
+                    ..Default::default()
+                },
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::tool_result("call-2", "ran", false),
+                        ContentBlock::tool_result("call-1", "read", false),
+                    ],
+                    ..Default::default()
+                },
+            ],
+            "system",
+        );
+        assert_eq!(wire[2]["name"], json!("bash"));
+        assert_eq!(wire[3]["name"], json!("read"));
+    }
+
+    #[test]
+    fn tool_result_without_a_calling_assistant_omits_name() {
+        let wire = convert_messages(&[user_tool_result("orphan", "stale")], "system");
+        assert_eq!(
+            wire[1],
+            json!({
+                "role": "tool",
+                "tool_call_id": "orphan",
+                "content": "stale",
+            })
+        );
+    }
+
+    #[test]
+    fn tool_result_is_named_even_when_result_precedes_call() {
+        let wire = convert_messages(
+            &[
+                user_tool_result("call-1", "early"),
+                assistant_tool_call("call-1", "read"),
+            ],
+            "system",
+        );
+        assert_eq!(wire[1]["name"], json!("read"));
+    }
 }
