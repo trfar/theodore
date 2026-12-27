@@ -137,6 +137,10 @@ declare theodore: {
     add: @checked (specs: any, opts: any) -> (),
     get: @checked (names: any, opts: any) -> (any, string?),
   },
+  permissions: {
+    list: @checked () -> (any, string?),
+    remove: @checked (origin: string, tool: string, scope: string?, effect: string) -> (boolean?, string?),
+  },
   plan: {
     read: @checked (opts: any) -> (any, string?),
   },

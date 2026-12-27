@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
 use providers::{ContentBlock, EMPTY_RESPONSE_MARKER, Message, Model, Role};
+use serde_json::Value;
 use storage::now_millis;
 use storage::frame::{LiveFacts, StoredFrame};
 use storage::id::ProjectId;
@@ -510,7 +511,22 @@ fn is_empty_marker(m: &Message) -> bool {
 /// (e.g. the process was killed mid-turn). The API returns 400 if it sees those.
 pub(super) fn sanitize_restored(messages: &mut Vec<Message>) {
     let len_before = messages.len();
-    let mut changed = remove_orphaned_tool_results(messages);
+    // Sessions stuck on a `null` tool input: the call never ran, and the
+    // null stays in the history until the model retries. Mark it invalid
+    // in place, so the next request carries a fixable error instead.
+    let mut changed = false;
+    for msg in messages.iter_mut() {
+        for block in msg.content.iter_mut() {
+            if let ContentBlock::ToolUse { input, input_error, .. } = block
+                && input.is_null()
+            {
+                *input = Value::Object(Default::default());
+                *input_error = Some("tool input was null, not an object".to_string());
+                changed = true;
+            }
+        }
+    }
+    changed |= remove_orphaned_tool_results(messages);
     close_dangling_tool_calls(messages, UNAVAILABLE_RESULT);
     changed |= messages.len() != len_before;
 

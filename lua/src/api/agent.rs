@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::ready;
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -44,10 +45,10 @@ use serde_json::Value as JsonValue;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::spawn_blocking;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::api::model::stale_tier_err;
-use crate::api::session::{not_live, required_session};
+use crate::api::session::{messages_json, not_live, required_session};
 use crate::api::tool::{audiences_to_lua, format_name, parse_audience};
 use crate::api::ui::buf::BufHandle;
 use crate::api::util::command::UiAction;
@@ -1036,6 +1037,34 @@ async fn session(
     };
     let fast: Option<bool> = opts.opt("fast")?;
 
+    // A resumed session starts from a checkpoint's history instead of
+    // empty, and a checkpoint path makes every finished prompt rewrite
+    // it, so a restart loses at most the round in flight.
+    let seeded: Vec<Message> = match opts.opt::<Table>("history")? {
+        Some(table) => match messages_json(&lua, &table).await? {
+            Ok(JsonValue::Array(items)) => match serde_json::from_value::<Vec<Message>>(JsonValue::Array(items)) {
+                Ok(messages) => messages,
+                Err(e) => return Ok(err_pair(format!("history: {e}"))),
+            },
+            Ok(_) => return Ok(err_pair("history must be an array of messages".to_string())),
+            Err(e) => return Ok(err_pair(e)),
+        },
+        None => Vec::new(),
+    };
+    let checkpoint = opts.opt::<String>("checkpoint")?.map(|path| {
+        let path = PathBuf::from(path);
+        let resume_id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        CheckpointInfo {
+            path,
+            resume_id,
+            started_at: now_epoch(),
+        }
+    });
+
     let (model, provider): (Model, Arc<dyn provider::Provider>) = if let Some(ref spec) = model_spec
     {
         let mut m = try_pair!(Model::from_spec_with_policy(spec, &agent_ctx.model_policy).await);
@@ -1257,6 +1286,7 @@ async fn session(
     // The array is the caller's, and the filter comes out of it, so whatever
     // the caller left out is also a name this session cannot dispatch or bind
     // inside its sandbox.
+    let gauge = seeded_gauge(&seeded, system.as_deref().unwrap_or(""), &JsonValue::Array(tools_json.clone()));
     let tools = RequestTools::assembled(JsonValue::Array(tools_json), &agent_ctx.config, &model);
     let system = system.unwrap_or_default();
     let context: RunContextBuilder =
@@ -1291,9 +1321,11 @@ async fn session(
         },
         context,
         opts,
-        history: History::new(Vec::new())
+        history: History::restored(seeded.clone())
             .with_mirror(Arc::clone(cancellation.control.transcript())),
-        gauge: ContextGauge::default(),
+        gauge,
+        checkpoint,
+        rounds: 0,
         loaded_instructions: LoadedInstructions::new(),
         instruction_files: Arc::clone(&agent_ctx.instruction_files),
         sub_event_tx,
@@ -1330,6 +1362,44 @@ async fn session(
         cancellation,
     })?;
     Ok((Some(sess), None))
+}
+
+/// Read a subagent checkpoint written by `session(..., { checkpoint = path })`.
+/// Returns a table with `resume_id`, `name`, `model_spec`, `started_at`,
+/// `rounds` and `messages` (the saved transcript, in message-table shape),
+/// or `(nil, err)` when the file is missing or unreadable.
+///
+/// @param path string Checkpoint file path.
+/// @return (table?, string?) Checkpoint table on success, or nil and an error.
+/// @example
+/// local cp, err = theodore.agent.load_checkpoint(path)
+/// if err then error(err) end
+/// local sess = theodore.agent.session(ctx, { history = cp.messages, checkpoint = path })
+#[lua_fn]
+async fn load_checkpoint(lua: Lua, path: String) -> LuaResult<Pair<Table>> {
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => return Ok(err_pair(format!("checkpoint not found: {e}"))),
+    };
+    let doc: JsonValue = match serde_json::from_str(&text) {
+        Ok(doc) => doc,
+        Err(e) => return Ok(err_pair(format!("invalid checkpoint: {e}"))),
+    };
+    if doc.get("version").and_then(JsonValue::as_u64) != Some(1) {
+        return Ok(err_pair("unsupported checkpoint version".to_string()));
+    }
+    let table = lua.create_table()?;
+    for key in ["resume_id", "name", "model_spec", "started_at", "rounds"] {
+        if let Some(value) = doc.get(key) {
+            table.set(key, json_to_lua(&lua, value)?)?;
+        }
+    }
+    let history = doc
+        .get("history")
+        .cloned()
+        .unwrap_or(JsonValue::Array(Vec::new()));
+    table.set("messages", json_to_lua(&lua, &history)?)?;
+    Ok((Some(table), None))
 }
 
 /// List the sessions plugins opened on a chat session without a `ctx`, see
@@ -1444,7 +1514,7 @@ lua_table! {
     /// ```
     "theodore.agent" => pub(crate) fn create_agent_table(plugin: Arc<str>, perms: PluginPermissions), DOCS [
         resolve_model, system_prompt, tools, callable_tools, call_tool,
-        session(plugin, perms), list,
+        session(plugin, perms), load_checkpoint, list,
     ]
 }
 
@@ -1523,6 +1593,46 @@ async fn dispatch_racing_live(
     }
 }
 
+struct CheckpointInfo {
+    path: PathBuf,
+    resume_id: String,
+    started_at: u64,
+}
+
+/// A seeded session's first request is guarded by the gauge from the
+/// start, instead of going out unmeasured until the first response.
+fn seeded_gauge(messages: &[Message], system: &str, tools: &JsonValue) -> ContextGauge {
+    let mut gauge = ContextGauge::default();
+    if !messages.is_empty() {
+        gauge.reset(messages, system, tools);
+    }
+    gauge
+}
+
+/// Rewrites the checkpoint after a finished prompt. Only a complete
+/// round is ever written, so a restart resumes from the last round
+/// that actually ran.
+fn write_checkpoint(state: &SessionState) {
+    let Some(info) = &state.checkpoint else {
+        return;
+    };
+    let doc = serde_json::json!({
+        "version": 1,
+        "resume_id": info.resume_id,
+        "name": state.name,
+        "model_spec": state.params.model.spec(),
+        "started_at": info.started_at,
+        "rounds": state.rounds,
+        "history": state.history.as_slice(),
+    });
+    let Ok(bytes) = serde_json::to_vec(&doc) else {
+        return;
+    };
+    if let Err(e) = storage::atomic_write(&info.path, &bytes) {
+        warn!(path = %info.path.display(), error = %e, "failed to write subagent checkpoint");
+    }
+}
+
 struct SessionState {
     params: AgentParams,
     /// The caller's prompt and tools, fixed for the session's life.
@@ -1533,6 +1643,10 @@ struct SessionState {
     /// Travels with `history`: a subagent session spans many runs, and a gauge
     /// rebuilt per run would forget every measurement it made.
     gauge: ContextGauge,
+    /// Checkpoint file rewritten after every finished prompt, when set.
+    checkpoint: Option<CheckpointInfo>,
+    /// Finished prompts since this session opened.
+    rounds: u32,
     /// Fresh per session, not per prompt: the parent's set would hide files
     /// this model never saw, and a per-run set would inject the same file on
     /// every turn.
@@ -1721,6 +1835,8 @@ impl TurnHost for PromptHost<'_> {
         let state = &mut *self.state;
         if let Some(Ok(_)) = finished {
             state.dones.expect_one();
+            state.rounds += 1;
+            write_checkpoint(state);
         }
         if state.background.is_some() {
             state

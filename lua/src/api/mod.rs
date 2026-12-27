@@ -16,6 +16,7 @@ pub(crate) mod model;
 pub(crate) mod net;
 pub(crate) mod options;
 pub(crate) mod pack;
+pub(crate) mod permissions;
 pub(crate) mod plan;
 pub(crate) mod session;
 pub(crate) mod slot;
@@ -113,6 +114,10 @@ pub(crate) fn create_theodore_global(
     theodore.set(
         "task",
         task::create_task_table(lua, ui_action_tx.clone(), permissions)?,
+    )?;
+    theodore.set(
+        "permissions",
+        permissions::create_permissions_table(lua, ui_action_tx.clone(), permissions)?,
     )?;
     theodore.set(
         "ui",

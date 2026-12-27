@@ -29,7 +29,7 @@ Subagent types (set via `subagent_type`):
 Notes:
 1. Launch multiple tasks concurrently when possible.
 2. The agent's result is not visible to the user. Summarize it in your response.
-3. Each invocation starts fresh - inline any needed context into the prompt.
+3. Each invocation starts fresh - inline any needed context into the prompt. A failed subagent can be resumed with its `resume` id instead of starting over.
 4. Tell it to return concise summaries with file:line refs, not full file contents.
 ]]
 

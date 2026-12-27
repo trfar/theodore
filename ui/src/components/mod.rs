@@ -42,6 +42,7 @@ use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use serde::Serialize;
 use ratatui::widgets::Paragraph;
 
 use crate::OpenSession;
@@ -386,6 +387,14 @@ pub enum ToolStatus {
     InProgress,
     Success,
     Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecentStep {
+    pub tool: String,
+    pub header: String,
+    pub is_error: bool,
+    pub running: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -95,4 +95,6 @@ supports_vision = true
 #   context_window         Tokens of context the model accepts.
 #   max_output_tokens      Max tokens the model returns per turn.
 #   supports_thinking      true if the model emits reasoning.
+#   thinking               Default thinking level for new sessions, e.g. "high".
+#                          A stored session choice or always_thinking wins.
 #   supports_vision        true if it accepts images.

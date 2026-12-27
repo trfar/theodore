@@ -62,17 +62,24 @@ pub(crate) fn parse_tool_input(tool: &str, arguments: &str) -> Result<Value, Str
     if arguments.is_empty() {
         return Ok(Value::Object(Default::default()));
     }
-    if let Ok(input) = serde_json::from_str(arguments) {
+    let input = if let Ok(input) = serde_json::from_str(arguments) {
         debug!(tool = %tool, json = %arguments, "tool input JSON");
-        return Ok(input);
-    }
-    if let Ok(input) = jsonrepair::loads(arguments, &jsonrepair::Options::default()) {
+        input
+    } else if let Ok(input) = jsonrepair::loads(arguments, &jsonrepair::Options::default()) {
         warn!(tool = %tool, json = %arguments, "repaired malformed tool JSON");
-        return Ok(input);
+        input
+    } else {
+        let error = serde_json::from_str::<Value>(arguments).unwrap_err();
+        warn!(error = %error, tool = %tool, json = %arguments, "malformed tool JSON");
+        return Err(error.to_string());
+    };
+    // A `null` input is valid JSON but not a tool call: left as-is it stays
+    // in the history and the next request fails server-side. Report it
+    // through the invalid-input path instead, so the model fixes it.
+    if input.is_null() {
+        return Err("tool input was null, not an object".to_string());
     }
-    let error = serde_json::from_str::<Value>(arguments).unwrap_err();
-    warn!(error = %error, tool = %tool, json = %arguments, "malformed tool JSON");
-    Err(error.to_string())
+    Ok(input)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -492,6 +499,12 @@ mod tests {
     fn empty_arguments_become_empty_object() {
         assert_eq!(parse_tool_input("batch", "").unwrap(), json!({}));
         assert_eq!(parse_tool_input("batch", "   ").unwrap(), json!({}));
+    }
+
+    #[test]
+    fn null_arguments_are_rejected() {
+        assert!(parse_tool_input("batch", "null").is_err());
+        assert!(parse_tool_input("batch", " null ").is_err());
     }
 
     #[test]

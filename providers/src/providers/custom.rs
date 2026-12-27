@@ -34,12 +34,29 @@ pub(crate) const OPENAI_BASE_SPEC: ProviderSpec = ProviderSpec {
 /// chat path sent before the fields existed. Reasoning gateways reason unless
 /// told otherwise, and this is how they are told. The model carries it
 /// as its own fields, so the codec's one thinking pass sends it and a config
-/// that declares fields replaces it wholesale.
-static UNDECLARED_THINKING_FIELDS: LazyLock<ThinkingFields> = LazyLock::new(|| ThinkingFields {
-    off: json!({THINKING_FIELD: {"type": "disabled"}})
-        .as_object()
-        .cloned(),
-    ..ThinkingFields::default()
+/// that declares fields replaces it wholesale. Effort levels use the
+/// OpenAI-compatible `reasoning_effort` spelling, collapsed to the three
+/// levels every such server accepts; `xhigh` and `max` fall back to `high`
+/// through the nearest-lower rule.
+static UNDECLARED_THINKING_FIELDS: LazyLock<ThinkingFields> = LazyLock::new(|| {
+    let mut levels = std::collections::BTreeMap::new();
+    for (effort, value) in [
+        (storage::sessions::Effort::Low, "low"),
+        (storage::sessions::Effort::Medium, "medium"),
+        (storage::sessions::Effort::High, "high"),
+    ] {
+        levels.insert(
+            effort,
+            json!({ "reasoning_effort": value }).as_object().cloned().unwrap(),
+        );
+    }
+    ThinkingFields {
+        off: json!({THINKING_FIELD: {"type": "disabled"}})
+            .as_object()
+            .cloned(),
+        levels,
+        ..ThinkingFields::default()
+    }
 });
 
 /// Only the block project adds on its own is ours to drop when a gateway refuses
@@ -111,6 +128,7 @@ impl From<&ModelDef> for ModelEntry {
             max_output_tokens: def.max_output_tokens,
             context_window: def.context_window,
             thinking_fields: def.thinking_fields.clone(),
+            thinking: def.thinking.clone(),
             default: false,
         }
     }

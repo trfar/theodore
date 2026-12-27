@@ -37,6 +37,7 @@ fn placeholder_model() -> Model {
         turn_output_tokens: None,
         context_window: 128_000,
         thinking_fields: None,
+        thinking_default: None,
     }
 }
 
@@ -428,7 +429,7 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
         let timeouts = stack.timeouts();
         let background_wait = cli.background_wait();
         let host_prompt = cli.host_prompt();
-        let interrupt = crate::print::run(crate::print::PrintParams {
+        let (interrupt, failed) = crate::print::run(crate::print::PrintParams {
             model: stack.model,
             prompt: cli.initial_prompt,
             image_paths: cli.images,
@@ -452,6 +453,9 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
         drop(stack.plugin_host);
         teardown.join();
         interrupt.exit_if_caught();
+        if failed {
+            return Err(color_eyre::eyre::eyre!("print run failed"));
+        }
         return Ok(());
     }
 

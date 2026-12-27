@@ -197,6 +197,7 @@ local function cells(task, now, humantime)
   local time = task.started_at and until_at and humantime(math.max(until_at - task.started_at, 0)) or ""
   return {
     time = time,
+    model = task.model or "",
     owner = task.tool or task.plugin or "",
   }
 end
@@ -204,7 +205,7 @@ end
 -- The widest cell of each kind over {tasks}, so every trailer lays out in the
 -- same columns and the eye can run down each.
 function M.columns(tasks, now, humantime)
-  local widths = { time = 0, owner = 0 }
+  local widths = { time = 0, model = 0, owner = 0 }
   for _, task in ipairs(tasks) do
     local cell = cells(task, now, humantime)
     for kind, width in pairs(widths) do
@@ -224,7 +225,7 @@ end
 
 -- Numbers right-aligned, the owner left-aligned, so a row missing a value
 -- leaves its column blank instead of shifting the rest.
-local COLUMNS = { { "time", pad_left }, { "owner", pad_right } }
+local COLUMNS = { { "time", pad_left }, { "model", pad_right }, { "owner", pad_right } }
 
 -- The dim text at a row's right edge, in {columns} from M.columns(). A row
 -- with less than {room} columns to spare keeps only the owner.

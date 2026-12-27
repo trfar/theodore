@@ -47,7 +47,8 @@ async fn roundtrip(
 /// `plugin` field.
 ///
 /// @return (table|nil, string|nil) Array of `{id, session, name, focused, status?, plugin?,
-///   tool?, parent?, part?, wrapper?, started_at?, ended_at?}`, or nil and an error.
+///   tool?, parent?, part?, wrapper?, started_at?, ended_at?, model?, recent?}`, or nil and an error.
+///   `recent` is the last tool calls in the chat, oldest first, each `{tool, header, is_error, running}`.
 ///   `status` is `"working"`, `"idle"` (a plugin task between prompts), `"done"`,
 ///   `"error"` or `"cancelled"`. `session` is the chat session that `stop()` asks for.
 ///   `tool` is the tool whose call the task runs, like `"task"` or `"bash"`, and is

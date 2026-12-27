@@ -263,7 +263,7 @@ pub struct PrintParams {
 
 /// Hands back the interrupt it ran under, for the caller to exit with once
 /// the plugin host is down.
-pub async fn run(params: PrintParams) -> Result<Interrupt> {
+pub async fn run(params: PrintParams) -> Result<(Interrupt, bool)> {
     let PrintParams {
         model,
         prompt,
@@ -545,7 +545,9 @@ pub async fn run(params: PrintParams) -> Result<Interrupt> {
         }
     }
 
-    Ok(interrupt)
+    // The caller exits 1 on a failed run, so the verdict travels with the
+    // interrupt instead of being dropped here.
+    Ok((interrupt, is_error))
 }
 
 /// Nothing reached the model, so the reason is the only answer there is. A

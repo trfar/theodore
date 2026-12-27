@@ -89,8 +89,14 @@ impl SessionState {
 
         // Saved model may differ from the live one (updated, removed, etc), so
         // reconcile before anyone reads the toggles.
+        // A stored choice wins; with none, the model's declared default
+        // beats the global default (already seeded into meta by then).
+        let thinking_in: ThinkingConfig = match session.meta.thinking {
+            Some(_) => session.meta.thinking.into(),
+            None => model.thinking_default.unwrap_or(ThinkingConfig::Off),
+        };
         let (thinking, pending_thinking, fast) =
-            clamp(session.meta.thinking.into(), session.meta.fast, &model);
+            clamp(thinking_in, session.meta.fast, &model);
         let token_usage = session.token_usage;
         let context_size = session.meta.context_size;
 

@@ -551,6 +551,27 @@ pub enum TaskRequest {
     Stop { id: String, session: String },
 }
 
+/// Which rule set a removal names. Built-in rules are not removable, so they
+/// are not an origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionOrigin {
+    Session,
+    Config,
+}
+
+/// The permission-rule surface `theodore.permissions` drives, against the
+/// focused session. Config rules are merged from the project and global
+/// files at load, so a removal edits whichever file holds the entry.
+pub enum PermissionsRequest {
+    List,
+    Remove {
+        origin: PermissionOrigin,
+        tool: String,
+        scope: Option<String>,
+        effect: String,
+    },
+}
+
 pub enum ModelRequest {
     Get,
     Available,
@@ -851,6 +872,10 @@ pub enum UiAction {
     },
     Task {
         req: TaskRequest,
+        reply_tx: oneshot::Sender<UiReply>,
+    },
+    Permissions {
+        req: PermissionsRequest,
         reply_tx: oneshot::Sender<UiReply>,
     },
     WinSaveView {

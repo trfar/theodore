@@ -89,6 +89,9 @@ theodore.api.register_tool({
     end
 
     local write = input.append and theodore.fs.append or theodore.fs.write
+    if not input.append and not content:find("\n$") then
+      content = content .. "\n"
+    end
     local _, write_err = write(path, content)
     if write_err then
       return { llm_output = "write error: " .. tostring(write_err), is_error = true }

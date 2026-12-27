@@ -112,6 +112,10 @@ pub struct ModelEntry {
     pub context_window: Option<u32>,
     #[serde(default)]
     pub thinking_fields: Option<ThinkingFields>,
+    /// Default thinking level spelled in `providers.toml`, parsed when the
+    /// row becomes a `Model`.
+    #[serde(default)]
+    pub thinking: Option<String>,
     /// The model its tier resolves to when nothing else picked one.
     #[serde(default)]
     pub default: bool,
@@ -135,6 +139,10 @@ impl ModelEntry {
             turn_output_tokens: None,
             context_window: self.context_window.unwrap_or(base.fallback_context_window),
             thinking_fields: self.thinking_fields.clone().map(Box::new),
+            thinking_default: self
+                .thinking
+                .as_deref()
+                .and_then(|s| ThinkingConfig::parse(s, ThinkingConfig::Off).ok()),
         }
     }
 }
@@ -193,6 +201,9 @@ pub struct Model {
     pub turn_output_tokens: Option<u32>,
     pub context_window: u32,
     pub thinking_fields: Option<Box<ThinkingFields>>,
+    /// Default thinking level from `providers.toml`, for sessions that
+    /// never picked one. `None` leaves the session default standing.
+    pub thinking_default: Option<ThinkingConfig>,
 }
 
 impl Model {

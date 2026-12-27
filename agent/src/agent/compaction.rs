@@ -273,13 +273,18 @@ pub(super) async fn compact_history(
                     // Just once. This is the biggest request a session sends,
                     // and a model that comes back empty twice, say because its
                     // thinking eats the whole budget, will keep doing it.
+                    // Small models often answer with a tool call instead of
+                    // text, so the retry says plainly: text only.
                     Err(AgentError::EmptySummary) if can_retry && !retried_empty => {
                         retried_empty = true;
+                        compaction_history.push(Message::user(
+                            "Reply with plain text only. Do not call any tools.".into(),
+                        ));
                         warn!(
                             attempt,
                             model = %model.id,
                             ?stop_reason,
-                            "compaction returned no summary text, retrying"
+                            "compaction returned no summary text, retrying text-only"
                         );
                     }
                     result => {

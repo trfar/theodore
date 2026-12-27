@@ -12,6 +12,14 @@ local ListPicker = require("theodore.list_picker")
 local ListNav = require("theodore.list_nav")
 local Rows = require("picker_rows")
 
+local opts = theodore.api.register_options({
+  live_lines = {
+    default = 3,
+    min = 0,
+    desc = "Recent subagent steps shown under each task row in /tasks.",
+  },
+})
+
 local TITLE = " Tasks "
 local FILTER_PREFIX = "❯ "
 local TICK_MS = 100
@@ -185,6 +193,28 @@ local function render()
     lines[#lines + 1] = line
     if selected then
       cursor_line = #lines
+    end
+    -- The last few steps of a subagent, under its row, so what it is doing
+    -- shows without opening its tab. Only `task` calls run subagents.
+    if task and task.tool == "task" and task.recent and #task.recent > 0 then
+      local shown = math.min(#task.recent, opts.live_lines)
+      local failed = 0
+      for _, step in ipairs(task.recent) do
+        if step.is_error then
+          failed = failed + 1
+        end
+      end
+      local summary = string.format("    ⋯ %d earlier · %d calls", #task.recent - shown, #task.recent)
+      if failed > 0 then
+        summary = summary .. string.format(" · %d failed", failed)
+      end
+      lines[#lines + 1] = { { summary, "dim" } }
+      for i = #task.recent - shown + 1, #task.recent do
+        local step = task.recent[i]
+        lines[#lines + 1] = {
+          { "    ● " .. step.tool .. "> " .. step.header, step.is_error and "error" or "dim" },
+        }
+      end
     end
   end
   if #lines == #board.header then

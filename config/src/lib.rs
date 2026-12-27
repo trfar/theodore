@@ -164,6 +164,7 @@ pub enum Permission {
     SessionWrite,
     SessionSettings,
     Input,
+    Permissions,
 }
 
 impl Permission {
@@ -201,6 +202,7 @@ impl Permission {
             Permission::SessionWrite => "session_write",
             Permission::SessionSettings => "session_settings",
             Permission::Input => "input",
+            Permission::Permissions => "permissions",
         }
     }
 
@@ -227,6 +229,9 @@ impl Permission {
                 "changing how a session runs without touching its content: mode, title, model, thinking, fast mode, working directory"
             }
             Permission::Input => "changing the chat input, which is what your next Enter sends",
+            Permission::Permissions => {
+                "listing and removing permission rules, which decides what the agent may do without asking"
+            }
         }
     }
 }
@@ -787,6 +792,7 @@ pub struct AgentFileConfig {
     pub max_turn_output: Option<u32>,
     pub compaction_buffer: Option<CompactionBuffer>,
     pub compaction_instructions: Option<String>,
+    pub compaction_keep_recent: Option<u32>,
     pub post_compaction_instructions: Option<String>,
     pub stale_read_check: Option<bool>,
     pub rtk: Option<bool>,
@@ -1311,6 +1317,9 @@ pub struct AgentConfig {
     )]
     pub compaction_instructions: Option<String>,
 
+    #[config(skip, default = "None")]
+    pub compaction_keep_recent: Option<u32>,
+
     #[config(
         ty = "String",
         default = "None",
@@ -1367,6 +1376,7 @@ impl AgentConfig {
             max_turn_output: file.max_turn_output.unwrap_or(DEFAULT_MAX_TURN_OUTPUT),
             compaction_buffer: file.compaction_buffer.unwrap_or(DEFAULT_COMPACTION_BUFFER),
             compaction_instructions: file.compaction_instructions,
+            compaction_keep_recent: file.compaction_keep_recent,
             post_compaction_instructions: file.post_compaction_instructions,
             stale_read_check: file.stale_read_check.unwrap_or(true),
             rtk: file.rtk.unwrap_or(true),
@@ -2113,6 +2123,112 @@ pub fn append_permission_rule(
     append_permission_rule_with_global(tool, scope, effect, target, dir)
 }
 
+pub fn remove_permission_rule(
+    tool: &ToolKey,
+    scope: Option<&str>,
+    effect: Effect,
+    target: &PermissionTarget,
+) -> Result<bool, String> {
+    let _write = PERMISSION_WRITE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match target {
+        PermissionTarget::Global => {
+            let global = paths::config_dir().ok();
+            remove_global_permission(tool, scope, effect, global)
+        }
+        PermissionTarget::Project(config) => remove_project_permission(tool, scope, effect, config),
+    }
+}
+
+fn remove_global_permission(
+    tool: &ToolKey,
+    scope: Option<&str>,
+    effect: Effect,
+    global: Option<PathBuf>,
+) -> Result<bool, String> {
+    let path = global
+        .ok_or_else(|| "cannot determine config directory".to_string())?
+        .join(PERMISSIONS_FILE);
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let mut doc: toml_edit::DocumentMut = content
+        .parse()
+        .map_err(|e| format!("failed to parse permissions: {e}"))?;
+    if !remove_permission_entry(&mut doc, tool, scope, effect)? {
+        return Ok(false);
+    }
+    storage::atomic_write(&path, doc.to_string().as_bytes())
+        .map_err(|e| format!("cannot write permissions: {e}"))?;
+    Ok(true)
+}
+
+fn remove_project_permission(
+    tool: &ToolKey,
+    scope: Option<&str>,
+    effect: Effect,
+    config: &TheodoreConfig,
+) -> Result<bool, String> {
+    let Some(path) = config.gated_path(GatedFile::Permissions) else {
+        return Err(UNTRUSTED_PROJECT_WRITE.to_string());
+    };
+    let Ok(content) = fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let mut doc: toml_edit::DocumentMut = content
+        .parse()
+        .map_err(|e| format!("failed to parse .project/{PERMISSIONS_FILE}: {e}"))?;
+    if !remove_permission_entry(&mut doc, tool, scope, effect)? {
+        return Ok(false);
+    }
+    storage::atomic_write(&path, doc.to_string().as_bytes())
+        .map_err(|e| format!("cannot write .project/{PERMISSIONS_FILE}: {e}"))?;
+    Ok(true)
+}
+
+fn remove_permission_entry(
+    doc: &mut toml_edit::DocumentMut,
+    tool: &ToolKey,
+    scope: Option<&str>,
+    effect: Effect,
+) -> Result<bool, String> {
+    let name = match tool {
+        ToolKey::Wildcard => "*".to_string(),
+        ToolKey::Native(name) => name.to_string(),
+    };
+    let Some(tool_table) = doc.get_mut(&name).and_then(|item| item.as_table_mut()) else {
+        return Ok(false);
+    };
+    let key = match effect {
+        Effect::Allow => "allow",
+        Effect::Deny => "deny",
+    };
+    match scope {
+        Some(scope) => {
+            let Some(arr) = tool_table.get_mut(key).and_then(|item| item.as_array_mut()) else {
+                return Ok(false);
+            };
+            let Some(idx) = arr.iter().position(|v| v.as_str() == Some(scope)) else {
+                return Ok(false);
+            };
+            arr.remove(idx);
+            Ok(true)
+        }
+        None => {
+            let is_bool = tool_table
+                .get(key)
+                .is_some_and(|item| item.as_bool() == Some(true));
+            if is_bool {
+                tool_table.remove(key);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+}
+
 fn append_permission_rule_with_global(
     tool: &ToolKey,
     scope: Option<&str>,
@@ -2213,4 +2329,43 @@ fn insert_permission_entry(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_doc(text: &str) -> toml_edit::DocumentMut {
+        text.parse().expect("fixture parses")
+    }
+
+    #[test]
+    fn remove_scoped_entry_leaves_siblings() {
+        let mut doc = parse_doc(
+            "[bash]\nallow = [\"/tmp/**\"]\ndeny = [\"/etc/**\", \"/home/**\"]\n",
+        );
+        let tool = ToolKey::native("bash");
+        assert!(remove_permission_entry(&mut doc, &tool, Some("/etc/**"), Effect::Deny).unwrap());
+        let out = doc.to_string();
+        assert!(out.contains("/home/**"), "sibling kept: {out}");
+        assert!(!out.contains("/etc/**"), "entry removed: {out}");
+        // Second removal finds nothing.
+        assert!(!remove_permission_entry(&mut doc, &tool, Some("/etc/**"), Effect::Deny).unwrap());
+    }
+
+    #[test]
+    fn remove_whole_tool_bool_entry() {
+        let mut doc = parse_doc("[write]\nallow = true\ndeny = false\n");
+        let tool = ToolKey::native("write");
+        assert!(remove_permission_entry(&mut doc, &tool, None, Effect::Allow).unwrap());
+        assert!(!doc.to_string().contains("allow"), "{}", doc.to_string());
+        // A false bool is not a rule, so there is nothing to remove.
+        assert!(!remove_permission_entry(&mut doc, &tool, None, Effect::Deny).unwrap());
+    }
+
+    #[test]
+    fn remove_missing_tool_is_false() {
+        let mut doc = parse_doc("[bash]\nallow = true\n");
+        assert!(!remove_permission_entry(&mut doc, &ToolKey::native("read"), None, Effect::Allow).unwrap());
+    }
 }

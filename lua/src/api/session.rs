@@ -715,7 +715,7 @@ fn is_untagged_empty(lua: &Lua, table: &Table) -> bool {
 
 /// An untagged `{}` cannot say whether it was a list, and guessing one
 /// wrong reaches the model, so it is refused with its path.
-async fn messages_json(lua: &Lua, messages: &Table) -> LuaResult<Result<JsonValue, String>> {
+pub(crate) async fn messages_json(lua: &Lua, messages: &Table) -> LuaResult<Result<JsonValue, String>> {
     if is_untagged_empty(lua, messages) {
         return Ok(Err(format!("{MESSAGES_KEY}: {EMPTY_ARRAY_ERR}")));
     }

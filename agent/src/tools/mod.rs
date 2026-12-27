@@ -658,6 +658,7 @@ pub fn interpreter_ctx(
                 turn_output_tokens: None,
                 context_window: 0,
                 thinking_fields: None,
+                thinking_default: None,
             }),
         )
     });

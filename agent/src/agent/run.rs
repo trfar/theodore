@@ -1145,7 +1145,39 @@ impl<'h> Agent<'h> {
         // answered yet would be summarized away before the model ever saw it,
         // images and all. `carry_from` is where that input starts: the run's
         // own prompt, plus anything queued in since the last turn ended.
-        let carry_len = self.history.len().saturating_sub(self.carry_from);
+        let mut carry_len = self.history.len().saturating_sub(self.carry_from);
+        // `compaction_keep_recent` extends the carry backward by a token
+        // budget, so the newest exchange survives word for word instead of
+        // being summarized away. Walk back only to a turn boundary (a user
+        // message or an assistant message without tool results after it), so
+        // the carried tail never starts inside a tool result chain.
+        if let Some(budget) = self.config.compaction_keep_recent.filter(|b| *b > 0) {
+            let mut used: u64 = 0;
+            let mut idx = self.carry_from;
+            while idx > 0 {
+                let msg = &self.history.as_slice()[idx - 1];
+                let cost = u64::from(providers::estimate_message_tokens(from_ref(msg)));
+                used += cost;
+                idx -= 1;
+                // A user message is a turn boundary: the carry now holds a
+                // whole turn. Past the budget, stop only at a clean cut,
+                // never inside a tool result chain.
+                if msg.role == Role::User {
+                    break;
+                }
+                if used > u64::from(budget) {
+                    let next_is_result = idx > 0
+                        && self.history.as_slice()[idx - 1]
+                            .content
+                            .iter()
+                            .any(|b| matches!(b, ContentBlock::ToolResult { .. }));
+                    if !next_is_result {
+                        break;
+                    }
+                }
+            }
+            carry_len = self.history.len().saturating_sub(idx);
+        }
         let context_size_before = self.gauge.size();
         // Asked for before the transcript goes, while a cancel can still end
         // the run with nothing changed. Past the summary the frame is gone,

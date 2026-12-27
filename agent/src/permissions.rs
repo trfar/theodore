@@ -318,8 +318,13 @@ impl PluginRuleStore {
 
 pub struct PermissionManager {
     session_rules: Mutex<Vec<PermissionRule>>,
-    config_rules: Vec<PermissionRule>,
+    config_rules: Mutex<Vec<PermissionRule>>,
     builtin_rules: Vec<PermissionRule>,
+    /// Config roots whose edits always prompt: the project's own `.theodore`,
+    /// the global config dir, and the pack site. The builtin cwd allow would
+    /// otherwise cover `.theodore` silently, and a repo could ship code that
+    /// rewrites its own startup config without ever asking.
+    guarded_roots: Vec<PathBuf>,
     yolo: AtomicBool,
     /// Whether the user set yolo for this session themselves, which is what
     /// makes it worth persisting.
@@ -336,6 +341,17 @@ pub struct PermissionManager {
     /// not exist yet, so a plain canonicalize would keep a symlinked state
     /// dir as spelled. See [`Self::plugin_output_rules`].
     plugin_data: Option<PathBuf>,
+}
+
+fn guarded_roots(cwd: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![storage::paths::canonical_key(&cwd.join(".theodore"))];
+    if let Ok(dir) = storage::paths::config_dir() {
+        roots.push(storage::paths::canonical_key(&dir));
+    }
+    if let Ok(dir) = storage::paths::data_dir() {
+        roots.push(storage::paths::canonical_key(&dir.join("site")));
+    }
+    roots
 }
 
 impl PermissionManager {
@@ -373,8 +389,9 @@ impl PermissionManager {
 
         Self {
             builtin_rules,
+            guarded_roots: guarded_roots(&cwd),
             session_rules: Mutex::new(Vec::new()),
-            config_rules,
+            config_rules: Mutex::new(config_rules),
             yolo: AtomicBool::new(config.yolo),
             yolo_explicit: AtomicBool::new(false),
             seed_yolo: config.yolo,
@@ -395,8 +412,9 @@ impl PermissionManager {
     pub fn fork(&self) -> Self {
         Self {
             session_rules: Mutex::new(Vec::new()),
-            config_rules: self.config_rules.clone(),
+            config_rules: Mutex::new(self.config_rules().clone()),
             builtin_rules: self.builtin_rules.clone(),
+            guarded_roots: self.guarded_roots.clone(),
             yolo: AtomicBool::new(self.is_yolo()),
             yolo_explicit: AtomicBool::new(self.yolo_explicit.load(Ordering::Relaxed)),
             seed_yolo: self.seed_yolo,
@@ -437,8 +455,23 @@ impl PermissionManager {
             .collect()
     }
 
+    /// Whether a write scope lands in a config root. Such writes prompt
+    /// unless an explicit session, config, or plugin allow covers them;
+    /// the builtin cwd allow never does.
+    fn is_guarded_scope(&self, scope: &str) -> bool {
+        let landing = normalize_scope_prefix(scope);
+        self.guarded_roots.iter().any(|root| landing.starts_with(root))
+    }
+
     fn session_rules(&self) -> std::sync::MutexGuard<'_, Vec<PermissionRule>> {
         self.session_rules.lock().unwrap_or_else(|e| {
+            warn!("permission mutex was poisoned, recovering");
+            e.into_inner()
+        })
+    }
+
+    fn config_rules(&self) -> std::sync::MutexGuard<'_, Vec<PermissionRule>> {
+        self.config_rules.lock().unwrap_or_else(|e| {
             warn!("permission mutex was poisoned, recovering");
             e.into_inner()
         })
@@ -456,6 +489,7 @@ impl PermissionManager {
         session_id: Option<&SessionRef>,
     ) -> PermissionCheck {
         let session = self.session_rules();
+        let config = self.config_rules();
         let plugin = self.plugin_rules.snapshot();
         let plugin_outputs = self.plugin_output_rules(tool, session_id);
 
@@ -473,7 +507,7 @@ impl PermissionManager {
             for (origin, r) in session
                 .iter()
                 .map(|r| (ORIGIN_SESSION, r))
-                .chain(self.config_rules.iter().map(|r| (ORIGIN_CONFIG, r)))
+                .chain(config.iter().map(|r| (ORIGIN_CONFIG, r)))
                 .chain(
                     self.builtin_rules
                         .iter()
@@ -483,6 +517,15 @@ impl PermissionManager {
                 .chain(plugin.iter().map(|r| (ORIGIN_PLUGIN, r)))
             {
                 if !rule_reach(&r.tool, tool) {
+                    continue;
+                }
+                // Config roots prompt even inside cwd: only an explicit
+                // session, config, or plugin allow covers them.
+                if origin == ORIGIN_BUILTIN
+                    && r.effect == Effect::Allow
+                    && matches!(tool, ToolKey::Native(name) if FILE_WRITE_TOOLS.contains(&name.as_ref()))
+                    && self.is_guarded_scope(scope)
+                {
                     continue;
                 }
                 if !rule_matches_scope(r, scope) {
@@ -624,6 +667,36 @@ impl PermissionManager {
 
     pub fn session_rules_snapshot(&self) -> Vec<PermissionRule> {
         self.session_rules().clone()
+    }
+
+    /// Drop one session rule. The next checkpoint writes the session
+    /// without it, so the removal survives a reload.
+    pub fn remove_session_rule(&self, rule: &PermissionRule) -> bool {
+        let mut rules = self.session_rules();
+        let before = rules.len();
+        rules.retain(|r| !(r.tool == rule.tool && r.scope == rule.scope && r.effect == rule.effect));
+        rules.len() != before
+    }
+
+    pub fn config_rules_snapshot(&self) -> Vec<PermissionRule> {
+        self.config_rules().clone()
+    }
+
+    /// Drop one config rule from memory. The caller edits the file too;
+    /// without this the rule stays live until restart.
+    pub fn remove_config_rule(&self, rule: &PermissionRule) -> bool {
+        let mut rules = self.config_rules();
+        let before = rules.len();
+        rules.retain(|r| !(r.tool == rule.tool && r.scope == rule.scope && r.effect == rule.effect));
+        rules.len() != before
+    }
+
+    pub fn theodore_config(&self) -> &TheodoreConfig {
+        &self.theodore_config
+    }
+
+    pub fn builtin_rules_snapshot(&self) -> Vec<PermissionRule> {
+        self.builtin_rules.clone()
     }
 
     pub fn load_session_rules(&self, rules: Vec<PermissionRule>) {

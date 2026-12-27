@@ -39,7 +39,8 @@ use lua::session_snapshot::{
 };
 use lua::{
     EventHandle, HintReader, InputMode, InputRequest, InputRulesReader, Key, KeymapReader,
-    LuaCommandReader, ModelRequest, PackCommand, PackPreparation, PlanRequest, SessionEndReason,
+    LuaCommandReader, ModelRequest, PackCommand, PackPreparation, PermissionOrigin,
+    PermissionsRequest, PlanRequest, SessionEndReason,
     SessionRequest, TaskRequest, UiAction, UiReply, WinEvent,
 };
 use providers::model_registry;
@@ -1371,6 +1372,9 @@ impl<'t> EventLoop<'t> {
             UiAction::Task { req, reply_tx } => {
                 let _ = reply_tx.send(self.handle_task_request(req));
             }
+            UiAction::Permissions { req, reply_tx } => {
+                let _ = reply_tx.send(self.handle_permissions_request(req));
+            }
             UiAction::Plan { req, reply_tx } => {
                 let _ = reply_tx.send(self.handle_plan_request(req));
             }
@@ -1904,6 +1908,107 @@ impl<'t> EventLoop<'t> {
                 let action = self.focused_app().stop_task_in_session(&id, &session)?;
                 self.dispatch(self.focused, vec![action]);
                 Ok(json!(true))
+            }
+        }
+    }
+
+    fn handle_permissions_request(&mut self, req: PermissionsRequest) -> UiReply {
+        fn rule_json(rule: &config::PermissionRule) -> serde_json::Value {
+            let mut entry = serde_json::json!({
+                "tool": rule.tool.to_string(),
+                "effect": match rule.effect {
+                    config::Effect::Allow => "allow",
+                    config::Effect::Deny => "deny",
+                },
+            });
+            if let Some(scope) = &rule.scope {
+                entry["scope"] = serde_json::json!(scope);
+            }
+            entry
+        }
+        match req {
+            PermissionsRequest::List => {
+                let app = self.focused_app();
+                Ok(json!({
+                    "session": app.permissions.session_rules_snapshot().iter().map(rule_json).collect::<Vec<_>>(),
+                    "config": app.permissions.config_rules_snapshot().iter().map(rule_json).collect::<Vec<_>>(),
+                    "builtin": app.permissions.builtin_rules_snapshot().iter().map(rule_json).collect::<Vec<_>>(),
+                }))
+            }
+            PermissionsRequest::Remove {
+                origin,
+                tool,
+                scope,
+                effect,
+            } => {
+                let effect = match effect.as_str() {
+                    "allow" => config::Effect::Allow,
+                    "deny" => config::Effect::Deny,
+                    _ => return Err(format!("effect must be \"allow\" or \"deny\", got {effect:?}")),
+                };
+                let tool = config::ToolKey::parse(&tool)
+                    .map_err(|e| format!("invalid tool name {tool:?}: {e}"))?;
+                let rule = config::PermissionRule {
+                    tool: tool.clone(),
+                    scope: scope.clone(),
+                    effect,
+                };
+                let app = self.focused_app();
+                match origin {
+                    PermissionOrigin::Session => {
+                        if app.permissions.remove_session_rule(&rule) {
+                            Ok(json!(true))
+                        } else {
+                            Err(format!("no session rule for {tool} {scope:?} {effect:?}"))
+                        }
+                    }
+                    PermissionOrigin::Config => {
+                        // Config rules merge project and global at load, so
+                        // try the project file first, then the global one.
+                        // The in-memory drop happens only after a file
+                        // actually changed, so a rule never vanishes from
+                        // the file but stays live, or the reverse.
+                        let project = config::remove_permission_rule(
+                            &tool,
+                            scope.as_deref(),
+                            effect,
+                            &config::PermissionTarget::Project(
+                                app.permissions.theodore_config().clone(),
+                            ),
+                        );
+                        let removed = match project {
+                            Ok(true) => true,
+                            Ok(false) => config::remove_permission_rule(
+                                &tool,
+                                scope.as_deref(),
+                                effect,
+                                &config::PermissionTarget::Global,
+                            )?,
+                            Err(e) => {
+                                // An untrusted project has no writable file,
+                                // but the entry may still be global.
+                                if config::remove_permission_rule(
+                                    &tool,
+                                    scope.as_deref(),
+                                    effect,
+                                    &config::PermissionTarget::Global,
+                                )? {
+                                    true
+                                } else {
+                                    return Err(e);
+                                }
+                            }
+                        };
+                        if removed {
+                            // Drop it from this tab's memory too, so the
+                            // next prompt sees the removal without a restart.
+                            app.permissions.remove_config_rule(&rule);
+                            Ok(json!(true))
+                        } else {
+                            Err(format!("no config rule for {tool} {scope:?} {effect:?}"))
+                        }
+                    }
+                }
             }
         }
     }

@@ -106,10 +106,15 @@ end
 
 -- A frontmatter block in `content` is honoured but worth teaching around, so the
 -- result says where the tags went instead of leaving that to guesswork.
-local function cmd_write(path, content, tags, dir, ctx)
+local function cmd_write(path, content, tags, dir, ctx, force)
   local file_path, err = helpers.safe_resolve(dir, path)
   if not file_path then
     return nil, err
+  end
+  -- Replacing an existing note drops everything in it, so refuse unless the
+  -- caller says so: `append` and `edit` are the ways to change a note in place.
+  if not force and theodore.fs.metadata(file_path) then
+    return nil, "'" .. path .. "' already exists. Use append to add to it, edit for targeted changes, or pass force = true to replace it."
   end
 
   local inline_tags, body, stripped = helpers.take_frontmatter(content)
@@ -196,7 +201,7 @@ theodore.api.register_tool({
         hint = "memory has no search. Use list or read with tags to find an entry, then write it back with the new content.",
         description = "- `list`: tag-grouped index, no bodies; optional `tags`.\n"
           .. "- `read`: one body by `path`, or collated bodies by `tags`.\n"
-          .. "- `write`: create/overwrite `path` with `content`; optional `tags`.\n"
+          .. "- `write`: create `path` with `content`; optional `tags`. Overwriting an existing note needs `force = true`.\n"
           .. "- `append`: add `content` to the end of `path`, creating it with `tags` when missing. Refused when the note would pass the read cap, condense it with `write`.\n"
           .. "- `delete`: `path`.",
         required = true,
@@ -213,6 +218,10 @@ theodore.api.register_tool({
         type = "array",
         items = { type = "string" },
         description = "snake_case tags. Filter for list/read; assigned on write, or on append when the memory is new (defaults to the filename stem).",
+      },
+      force = {
+        type = "boolean",
+        description = "With `write`: replace an existing note. Without it, writing over an existing note is refused; use append or edit instead.",
       },
     },
   },
@@ -256,7 +265,7 @@ theodore.api.register_tool({
         result, err = cmd_read(input.path, dir, ctx)
       end
     elseif cmd == "write" then
-      result, err = cmd_write(input.path, input.content, input.tags, dir, ctx)
+      result, err = cmd_write(input.path, input.content, input.tags, dir, ctx, input.force)
     elseif cmd == "append" then
       result, err = cmd_append(input.path, input.content, input.tags, dir, ctx)
     elseif cmd == "delete" then

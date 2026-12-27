@@ -22,7 +22,8 @@ use crate::app::{App, MAIN_CHAT};
 use crate::chat::{CANCELLED_TEXT, Chat, DONE_TEXT, ERROR_TEXT, LOST_TEXT};
 use crate::components::tool_display::without_timeout;
 use crate::components::{
-    Action, BackgroundBadge, BackgroundOutcome, DisplayMessage, DisplayRole, ToolRole, ToolStatus,
+    Action, BackgroundBadge, BackgroundOutcome, DisplayMessage, DisplayRole, RecentStep, ToolRole,
+    ToolStatus,
 };
 use crate::repaint::Dirty;
 
@@ -229,6 +230,12 @@ pub(crate) struct TaskInfo {
     started_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ended_at: Option<u64>,
+    /// The model this chat runs on, for the `/tasks` row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    /// Last tool calls in this chat, capped at 24, for the live rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recent: Vec<RecentStep>,
 }
 
 /// The answers to the last Ctrl+B, or click on a call's hint, folded as they
@@ -702,6 +709,8 @@ impl App {
                 focused: idx == self.active_chat,
                 started_at: chat.clock.as_ref().and_then(TaskClock::started_at),
                 ended_at: chat.clock.as_ref().and_then(TaskClock::ended_at),
+                model: chat.model_id.clone(),
+                recent: chat.messages_panel.recent_steps(24),
             })
             .collect()
     }

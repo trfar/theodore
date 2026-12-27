@@ -701,12 +701,12 @@ impl Theme {
         let tool_bg = style("tool_bg");
         // Themes that never set `user_bg` (every theme shipped before this
         // one) would otherwise paint user messages with the default style,
-        // i.e. no rectangle at all. Lift the tool background one notch
-        // toward the foreground instead, so user messages stay a step more
+        // i.e. no rectangle at all. Lift the tool background a little toward
+        // the foreground instead, so user messages stay a step more
         // prominent than tool calls even without an explicit entry.
         let user_bg = match style("user_bg") {
             explicit if explicit != Style::default() => explicit,
-            _ => brighten_bg_toward(tool_bg, color("foreground"), 0.35),
+            _ => brighten_bg_toward(tool_bg, color("foreground"), 0.2),
         };
 
         Ok(Self {
@@ -917,9 +917,9 @@ mod tests {
     #[test]
     fn bundled_theme_gives_user_messages_their_own_background() {
         let theme = Theme::from_toml(BUNDLED_THEMES[0].toml).unwrap();
-        // bg2, one step above tool_bg's bg1: user messages read as a
+        // Halfway between tool_bg's bg1 and bg2: user messages read as a
         // rectangle slightly more prominent than tool calls.
-        assert_eq!(theme.user_bg.bg, Some(Color::Rgb(0x2a, 0x24, 0x22)));
+        assert_eq!(theme.user_bg.bg, Some(Color::Rgb(0x25, 0x20, 0x1e)));
         assert_ne!(theme.user_bg.bg, theme.tool_bg.bg);
     }
 

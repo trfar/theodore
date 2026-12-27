@@ -527,6 +527,23 @@ local function collect_commands(node, source)
   return out
 end
 
+-- Every `command` node in the tree, inner ones included. Block forms and
+-- substitutions keep their own text as a scope too, but a deny rule has to
+-- see the command inside them: `for f in *; do rm $f; done` as one scope
+-- never matches `rm *`, and neither does `$(rm x)`.
+local function collect_all_commands(node, source, out, seen)
+  if node:type() == "command" then
+    local text = node_text(node, source)
+    if text ~= "" and not seen[text] then
+      seen[text] = true
+      out[#out + 1] = text
+    end
+  end
+  for child in node:iter_children() do
+    collect_all_commands(child, source, out, seen)
+  end
+end
+
 local description = [[Execute a bash command.
 Commands run in the session's working directory (see Environment) by default.
 
@@ -596,13 +613,32 @@ theodore.api.register_tool({
     end
 
     local root = parser:parse()[1]:root()
+    local inner = {}
+    collect_all_commands(root, command, inner, {})
+
     if root:has_error() or is_complex(root) then
-      return { scopes = { command }, force_prompt = true }
+      local scopes = { command }
+      for _, text in ipairs(inner) do
+        if text ~= command then
+          scopes[#scopes + 1] = text
+        end
+      end
+      return { scopes = scopes, force_prompt = true }
     end
 
     local segments = collect_commands(root, command)
     if #segments == 0 then
       segments = { command }
+    end
+    local seen = {}
+    for _, text in ipairs(segments) do
+      seen[text] = true
+    end
+    for _, text in ipairs(inner) do
+      if not seen[text] then
+        seen[text] = true
+        segments[#segments + 1] = text
+      end
     end
     return { scopes = segments, force_prompt = false }
   end,

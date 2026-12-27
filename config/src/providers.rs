@@ -136,6 +136,10 @@ pub struct ModelDef {
     pub requires_thinking: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_fields: Option<ThinkingFields>,
+    /// Default thinking level for new sessions on this model, e.g. "high".
+    /// A stored session choice or `always_thinking` wins over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_vision: Option<bool>,
 }

@@ -19,7 +19,7 @@ use super::tool_display::{
 };
 use super::{
     BackgroundBadge, BackgroundOutcome, DisplayMessage, DisplayRole, IMAGE_PLACEHOLDER,
-    NoticeDetail, PluginItemRole, ToolRole, ToolStatus, code_view::SectionFlags,
+    NoticeDetail, PluginItemRole, RecentStep, ToolRole, ToolStatus, code_view::SectionFlags,
 };
 use crate::animation::spinner_str;
 use crate::components::keybindings::key;
@@ -508,6 +508,29 @@ impl MessagesPanel {
             DisplayRole::Tool(tool) => Some(Arc::clone(&tool.name)),
             _ => None,
         }
+    }
+
+    /// The last `limit` tool calls in this chat, oldest first, for the
+    /// `/tasks` live rows. A `bash` step shows its command, every other
+    /// tool its header line.
+    pub fn recent_steps(&self, limit: usize) -> Vec<RecentStep> {
+        let mut steps: Vec<RecentStep> = self
+            .messages
+            .iter()
+            .rev()
+            .filter_map(|m| match &m.role {
+                DisplayRole::Tool(tool) => Some(RecentStep {
+                    tool: tool.name.to_string(),
+                    header: step_header(m, &tool.name),
+                    is_error: tool.status == ToolStatus::Error,
+                    running: tool.status == ToolStatus::InProgress,
+                }),
+                _ => None,
+            })
+            .take(limit)
+            .collect();
+        steps.reverse();
+        steps
     }
 
     /// The buf a running tool streams into, live or still watched.
@@ -1682,6 +1705,21 @@ impl MessagesPanel {
 /// An image the message carries is all there is to see, so a terminal without
 /// graphics gets an `[image]` line in its place. A tool's image already has a
 /// header naming the file above it, so it needs no stand-in.
+fn step_header(msg: &DisplayMessage, tool: &str) -> String {
+    if tool == "bash"
+        && let Some(raw) = &msg.tool_raw_input
+        && let Some(command) = raw.get("command").and_then(serde_json::Value::as_str)
+    {
+        return command.to_string();
+    }
+    if let Some(header) = &msg.render_header
+        && let Some(line) = header.lines.first()
+    {
+        return line.spans.iter().map(|s| s.text.as_str()).collect();
+    }
+    msg.annotation.clone().unwrap_or_default()
+}
+
 fn message_images(
     msg: &DisplayMessage,
 ) -> impl Iterator<Item = (ImageSource, Option<&'static str>)> + '_ {
@@ -1896,4 +1934,56 @@ fn build_message_lines(
         )));
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn bare_message() -> DisplayMessage {
+        DisplayMessage {
+            role: DisplayRole::Tool(Box::new(ToolRole {
+                name: "bash".into(),
+                id: "t1".into(),
+                status: ToolStatus::Success,
+            })),
+            text: String::new(),
+            images: Vec::new(),
+            tool_input: None,
+            tool_raw_input: None,
+            tool_output: None,
+            live_output: None,
+            annotation: None,
+            plan_path: None,
+            timestamp: None,
+            turn_usage: None,
+            truncated_lines: 0,
+            render_snapshot: None,
+            render_header: None,
+            snapshot_theme_gen: 0,
+            thinking_expanded: false,
+            movable: false,
+            background: None,
+            detail: None,
+            detail_expanded: false,
+            task_end: None,
+        }
+    }
+
+    #[test]
+    fn step_header_prefers_bash_command() {
+        let mut msg = bare_message();
+        msg.tool_raw_input = Some(Arc::new(serde_json::json!({ "command": "cargo test" })));
+        assert_eq!(step_header(&msg, "bash"), "cargo test");
+    }
+
+    #[test]
+    fn step_header_falls_back_to_annotation() {
+        let mut msg = bare_message();
+        msg.annotation = Some("read src/lib.rs".into());
+        assert_eq!(step_header(&msg, "read"), "read src/lib.rs");
+        // A bash call without a command in its input also falls back.
+        assert_eq!(step_header(&msg, "bash"), "read src/lib.rs");
+    }
 }

@@ -90,7 +90,7 @@ local schema = {
       required = true,
       items = {
         type = "object",
-        description = "Tool invocation: { tool: string, parameters: object } or flat { tool: string, ...params }",
+        description = "Tool invocation: { tool: string, parameters: object } or flat { tool: string, ...params }. Aliases for tool/parameters are accepted; a malformed entry fails on its own, not the whole batch.",
       },
     },
   },
@@ -110,44 +110,120 @@ local examples = {
 
 -- Models send entries in two shapes, { tool, parameters } and flat
 -- { tool, ...params }, so accept either, or even both merged, as long
--- as no key appears twice.
+-- as no key appears twice. The name and parameter fields also accept
+-- common aliases (name/function, params/args/arguments/input), and a
+-- nested value may be a JSON string. A tool with no parameters at all
+-- is fine: the child validates its own input when it runs.
+local TOOL_KEYS = { "tool", "name", "function", "tool_name" }
+local PARAM_KEYS = { "parameters", "params", "args", "arguments", "input" }
+
+local function is_alias_key(k)
+  for _, keys in ipairs({ TOOL_KEYS, PARAM_KEYS }) do
+    for _, key in ipairs(keys) do
+      if k == key then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- The tool an entry names, by alias or by single-key wrapper
+-- ({ read = { path = ... } }), or nil when it names none. Used both to
+-- normalize and to label a malformed entry's error child.
+local function entry_tool_name(entry)
+  if type(entry) ~= "table" then
+    return nil
+  end
+  for _, key in ipairs(TOOL_KEYS) do
+    if type(entry[key]) == "string" then
+      return entry[key]
+    end
+  end
+  local count, sole_key = 0, nil
+  for k in pairs(entry) do
+    count, sole_key = count + 1, k
+  end
+  if count == 1 and type(sole_key) == "string" and theodore.api.get_tool(sole_key) then
+    return sole_key
+  end
+  return nil
+end
+
 local function normalize_entry(entry)
   if type(entry) ~= "table" then
     return nil, "batch entry must be an object"
   end
-  local tool = entry.tool
-  if type(tool) ~= "string" then
-    return nil, "batch entry missing 'tool'. Each entry needs a tool name: { tool = \"read\", parameters = {...} }."
+  local tool = entry_tool_name(entry)
+  if not tool then
+    return nil, "batch entry missing 'tool' (or 'name'). Each entry needs a tool name: { tool = \"read\", parameters = {...} }."
   end
   -- Lua twin of `canonical_tool_name` (streaming.rs): strip GPT's
   -- `functions.` prefix so headers and the nested-batch guard match.
   tool = tool:match("^functions%.(.+)") or tool
-  local rest = {}
-  local has_rest = false
-  for k, v in pairs(entry) do
-    if k ~= "tool" and k ~= "parameters" then
-      rest[k] = v
-      has_rest = true
+
+  local params = {}
+  local function merge(source, source_name)
+    if type(source) == "string" then
+      source = theodore.json.decode(source, { luanil = { object = true, array = true } })
+      if type(source) ~= "table" then
+        return nil, "'" .. source_name .. "' must be a JSON object"
+      end
+    elseif type(source) ~= "table" then
+      return nil, "'" .. source_name .. "' must be an object"
     end
-  end
-  local nested = entry.parameters
-  local params
-  if nested == nil then
-    if not has_rest then
-      return nil, "batch entry missing 'parameters'"
-    end
-    params = rest
-  elseif not has_rest then
-    params = nested
-  elseif type(nested) ~= "table" then
-    return nil, "'parameters' must be an object when flat fields are also present"
-  else
-    params = rest
-    for k, v in pairs(nested) do
+    for k, v in pairs(source) do
       if params[k] ~= nil then
-        return nil, "duplicate parameter '" .. k .. "' in both 'parameters' and flat fields"
+        return nil, "duplicate parameter '" .. k .. "' (already set; second occurrence in '" .. source_name .. "')"
       end
       params[k] = v
+    end
+    return true
+  end
+
+  -- A single-key wrapper ({ read = { path = ... } }) names its tool by
+  -- key; that key is the parameter container, not a flat field.
+  local has_alias_tool = false
+  for _, key in ipairs(TOOL_KEYS) do
+    if type(entry[key]) == "string" then
+      has_alias_tool = true
+    end
+  end
+  local wrapper_key
+  if not has_alias_tool then
+    local count, sole_key = 0, nil
+    for k in pairs(entry) do
+      count, sole_key = count + 1, k
+    end
+    if count == 1 and type(sole_key) == "string" and theodore.api.get_tool(sole_key) then
+      wrapper_key = sole_key
+    end
+  end
+
+  -- Flat fields first, then each nested alias in turn, so a key
+  -- repeated anywhere is caught as a duplicate instead of silently
+  -- overwriting.
+  local flat = {}
+  for k, v in pairs(entry) do
+    if not is_alias_key(k) and k ~= wrapper_key then
+      flat[k] = v
+    end
+  end
+  if not merge(flat, "flat fields") then
+    return nil, "flat fields must be an object"
+  end
+  for _, key in ipairs(PARAM_KEYS) do
+    if entry[key] ~= nil then
+      local ok, err = merge(entry[key], key)
+      if not ok then
+        return nil, err
+      end
+    end
+  end
+  if wrapper_key then
+    local ok, err = merge(entry[wrapper_key], wrapper_key)
+    if not ok then
+      return nil, err
     end
   end
   return { tool = tool, params = params }
@@ -212,10 +288,10 @@ local function child_body_buf(c, cctx)
   return ToolView.restore(output, opts)
 end
 
--- Parsing plus per-entry policy: entries past MAX_BATCH_SIZE and nested
--- batches are born terminal (error), so they render but never run. Only
--- a malformed entry fails the batch as a whole, and that happens before
--- anything runs.
+-- Parsing plus per-entry policy: entries past MAX_BATCH_SIZE, nested
+-- batches, and malformed entries are all born terminal (error), so
+-- they render but never run. Only a non-array `tool_calls` fails the
+-- batch as a whole, and that happens before anything runs.
 local function prepare_children(tool_calls)
   if type(tool_calls) ~= "table" then
     return nil, "tool_calls must be an array"
@@ -224,13 +300,21 @@ local function prepare_children(tool_calls)
   for i, entry in ipairs(tool_calls) do
     local c, err = normalize_entry(entry)
     if not c then
-      return nil, err
-    end
-    c.status = STATUS.PENDING
-    if i > MAX_BATCH_SIZE then
-      c.status, c.output = STATUS.ERROR, DISCARDED_ERROR
-    elseif c.tool == "batch" then
-      c.status, c.output = STATUS.ERROR, NESTED_ERROR
+      local tool = entry_tool_name(entry) or "invalid"
+      tool = tool:match("^functions%.(.+)") or tool
+      c = {
+        tool = tool,
+        params = {},
+        status = STATUS.ERROR,
+        output = "batch entry " .. i .. ": " .. err,
+      }
+    else
+      c.status = STATUS.PENDING
+      if i > MAX_BATCH_SIZE then
+        c.status, c.output = STATUS.ERROR, DISCARDED_ERROR
+      elseif c.tool == "batch" then
+        c.status, c.output = STATUS.ERROR, NESTED_ERROR
+      end
     end
     c.header = header_spans(c.tool, c.params)
     children[i] = c
