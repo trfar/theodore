@@ -320,6 +320,7 @@ pub enum Action {
     OpenEditor(PathBuf),
     EditInputInEditor,
     Btw(String),
+    BtwFollowup(String),
     PreparePack(PackCommand),
     Suspend,
 }

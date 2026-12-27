@@ -573,6 +573,18 @@ impl RawConfig {
         self.validate_plugin_tables(packages)?;
         let mut agent = AgentConfig::from_file(self.agent);
         agent.instructions = InstructionsConfig::from_file(self.instructions)?;
+        let plugins = PluginsConfig::from_plugins_and_packages(self.plugins, packages);
+        let mut net = NetConfig::from_file(self.net);
+        // The websearch plugin fetches only the origin the user named as its
+        // SearXNG base, so that one host:port is exempt from the SSRF guard
+        // without a second, hand-synced allowlist entry. Deriving it here
+        // keeps `net.allowed_private_hosts` the single list `load_plugins`
+        // installs.
+        if let Some(host) = searxng_allowed_private_host(&plugins)
+            && !net.allowed_private_hosts.contains(&host)
+        {
+            net.allowed_private_hosts.push(host);
+        }
         Ok(Config {
             always_yolo: self.always_yolo.unwrap_or(false),
             session_defaults: SessionDefaults {
@@ -586,10 +598,10 @@ impl RawConfig {
             agent,
             provider: ProviderConfig::from_file(self.provider)?,
             storage: StorageConfig::from_file(self.storage),
-            net: NetConfig::from_file(self.net),
+            net,
             trust: TrustConfig::from_file(self.trust)?,
             permissions: PermissionsConfig::default(),
-            plugins: PluginsConfig::from_plugins_and_packages(self.plugins, packages),
+            plugins,
         })
     }
 
@@ -1611,6 +1623,85 @@ impl NetConfig {
     }
 }
 
+/// The `host:port` the websearch plugin's SearXNG backend fetches, derived
+/// from the user's own `plugins.websearch` options. Only the `searxng`
+/// provider needs a private-address exemption: the other backends are
+/// public endpoints. The base URL option wins over the `SEARXNG_BASE_URL`
+/// env var, mirroring `searxng.resolve_base` in the plugin, and the entry
+/// is always port-pinned so an HTTPS front on a non-default port and a
+/// plain-HTTP LAN address are each exempt only on their own port.
+fn searxng_allowed_private_host(plugins: &PluginsConfig) -> Option<String> {
+    if !plugins.names.iter().any(|name| name == "websearch") {
+        return None;
+    }
+    let opts = plugins.opts.get("websearch")?;
+    if opts.get("provider").and_then(JsonValue::as_str) != Some("searxng") {
+        return None;
+    }
+    let base = opts
+        .get("searxng_base_url")
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("SEARXNG_BASE_URL")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })?;
+    host_port_from_base_url(&base)
+}
+
+/// `https://host:10015/path` -> `host:10015`; a bare host gets its scheme's
+/// default port. Anything that is not a plain http(s) origin with no
+/// userinfo is refused rather than guessed at.
+fn host_port_from_base_url(base: &str) -> Option<String> {
+    let (scheme, rest) = base.split_once("://")?;
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']')?;
+        if host.is_empty() {
+            return None;
+        }
+        let port = match after {
+            "" => default_port,
+            rest if rest.starts_with(':') => {
+                let port: u16 = rest[1..].parse().ok()?;
+                if port == 0 {
+                    return None;
+                }
+                port
+            }
+            _ => return None,
+        };
+        return Some(format!("[{host}]:{port}"));
+    }
+    if authority.matches(':').count() > 1 {
+        return None;
+    }
+    if let Some((host, port)) = authority.rsplit_once(':')
+        && !host.is_empty()
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        let port: u16 = port.parse().ok()?;
+        if port == 0 {
+            return None;
+        }
+        return Some(format!("{host}:{port}"));
+    }
+    Some(format!("{authority}:{default_port}"))
+}
+
 /// Compiled `trust.paths`, matched against the canonical project root the
 /// trust store keys on. The patterns are kept next to the [`GlobSet`] so a
 /// grant can name the one that produced it.
@@ -2368,5 +2459,62 @@ mod tests {
     fn remove_missing_tool_is_false() {
         let mut doc = parse_doc("[bash]\nallow = true\n");
         assert!(!remove_permission_entry(&mut doc, &ToolKey::native("read"), None, Effect::Allow).unwrap());
+    }
+
+    #[test]
+    fn searxng_host_port_pins_explicit_and_default_ports() {
+        assert_eq!(
+            host_port_from_base_url("https://search.example.org:10015").as_deref(),
+            Some("search.example.org:10015")
+        );
+        assert_eq!(
+            host_port_from_base_url("http://192.168.1.10:1025").as_deref(),
+            Some("192.168.1.10:1025")
+        );
+        assert_eq!(
+            host_port_from_base_url("https://search.example.org").as_deref(),
+            Some("search.example.org:443")
+        );
+        assert_eq!(
+            host_port_from_base_url("http://192.168.1.10/").as_deref(),
+            Some("192.168.1.10:80")
+        );
+        assert_eq!(
+            host_port_from_base_url("http://[fd00::1]:8080").as_deref(),
+            Some("[fd00::1]:8080")
+        );
+    }
+
+    #[test]
+    fn searxng_host_port_refuses_unparseable_origins() {
+        assert_eq!(host_port_from_base_url("ftp://example.org"), None);
+        assert_eq!(host_port_from_base_url("https://user:pass@example.org"), None);
+        assert_eq!(host_port_from_base_url("https://example.org:0"), None);
+        assert_eq!(host_port_from_base_url("example.org:8080"), None);
+        assert_eq!(host_port_from_base_url(""), None);
+    }
+
+    #[test]
+    fn searxng_allowlist_only_for_searxng_provider() {
+        let mut plugins = PluginsConfig::default();
+        plugins.names = vec!["websearch".to_owned()];
+        let mut opts = JsonMap::new();
+        opts.insert("provider".to_owned(), JsonValue::String("exa".to_owned()));
+        opts.insert(
+            "searxng_base_url".to_owned(),
+            JsonValue::String("http://192.168.1.10:1025".to_owned()),
+        );
+        plugins.opts.insert("websearch".to_owned(), opts);
+        assert_eq!(searxng_allowed_private_host(&plugins), None);
+
+        plugins
+            .opts
+            .get_mut("websearch")
+            .unwrap()
+            .insert("provider".to_owned(), JsonValue::String("searxng".to_owned()));
+        assert_eq!(
+            searxng_allowed_private_host(&plugins).as_deref(),
+            Some("192.168.1.10:1025")
+        );
     }
 }

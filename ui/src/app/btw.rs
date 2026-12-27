@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use agent::HistorySnapshot;
 use providers::provider::Provider;
-use providers::{Message, Model, ProviderEvent, RequestOptions};
+use providers::{ContentBlock, Message, Model, ProviderEvent, RequestOptions, Role};
 use storage::id::SessionRef;
 use storage::sessions::SessionTools;
 use serde_json::Value;
@@ -15,8 +15,8 @@ use super::App;
 
 const BTW_REMINDER: &str = "<system-reminder>\nThis is a side question. Answer it directly in a \
 single response.\n- You have NO tools: you cannot read files, run commands, or take any action.\n\
-- One-off response: there are no follow-up turns.\n- Answer ONLY from the existing conversation \
-context.\n- Never say \"Let me...\", \"I'll now...\", or promise any action.\n- If you don't know, \
+- Answer ONLY from the existing conversation context and this side conversation.\n\
+- Never say \"Let me...\", \"I'll now...\", or promise any action.\n- If you don't know, \
 say so; do not offer to look it up.\n</system-reminder>";
 
 const BTW_FALLBACK_SYSTEM: &str = "You are a helpful coding assistant. Answer concisely \
@@ -39,6 +39,23 @@ fn reached_for_tool(name: &str) -> String {
     )
 }
 
+/// A finished side exchange, replayed as a plain assistant turn: the
+/// reminder rides on the first question only, so the prefix a follow-up
+/// replays is exactly the one the first request sent.
+fn btw_assistant(answer: &str) -> Message {
+    if answer.trim().is_empty() {
+        Message::empty_marker()
+    } else {
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text {
+                text: answer.to_string(),
+            }],
+            ..Default::default()
+        }
+    }
+}
+
 impl App {
     /// Building the request deep-copies the transcript, megabytes on a long
     /// session, so the loop only opens the modal and the copy runs on the
@@ -49,8 +66,38 @@ impl App {
         provider: Arc<dyn Provider>,
         model: Model,
     ) {
+        self.launch_btw(question, provider, model, false);
+    }
+
+    /// A follow-up keeps the modal (and its exchanges) up and replays them
+    /// ahead of the new question, instead of starting a fresh side question.
+    pub(crate) fn start_btw_followup(
+        &mut self,
+        question: String,
+        provider: Arc<dyn Provider>,
+        model: Model,
+    ) {
+        self.launch_btw(question, provider, model, true);
+    }
+
+    fn launch_btw(
+        &mut self,
+        question: String,
+        provider: Arc<dyn Provider>,
+        model: Model,
+        followup: bool,
+    ) {
         let (tx, rx) = channel(BTW_EVENT_CAPACITY);
-        self.open_prompt(|app| app.btw_modal.open(&question, rx));
+        let prior = if followup {
+            let mut prior = Vec::new();
+            self.open_prompt(|app| {
+                prior = app.btw_modal.begin_followup(&question, rx);
+            });
+            prior
+        } else {
+            self.open_prompt(|app| app.btw_modal.open(&question, rx));
+            Vec::new()
+        };
         let snapshot = self.shared_history.as_ref().map(|h| h.load_full());
         let opts = self.request_options();
         let session_id = SessionRef::from(self.state.session.id);
@@ -58,6 +105,7 @@ impl App {
             BtwRequest::new(
                 snapshot.as_deref(),
                 &question,
+                &prior,
                 provider,
                 model,
                 opts,
@@ -89,6 +137,7 @@ impl BtwRequest {
     fn new(
         snapshot: Option<&HistorySnapshot>,
         question: &str,
+        prior: &[(String, String)],
         provider: Arc<dyn Provider>,
         model: Model,
         session_opts: RequestOptions,
@@ -100,7 +149,21 @@ impl BtwRequest {
             .map(|s| Vec::clone(&s.messages))
             .unwrap_or_default();
         agent::close_dangling_tool_calls(&mut messages, agent::UNAVAILABLE_RESULT);
-        messages.push(btw_question(question));
+        let mut first = true;
+        for (prior_question, prior_answer) in prior {
+            messages.push(if first {
+                btw_question(prior_question)
+            } else {
+                Message::user(prior_question.clone())
+            });
+            first = false;
+            messages.push(btw_assistant(prior_answer));
+        }
+        messages.push(if first {
+            btw_question(question)
+        } else {
+            Message::user(question.to_string())
+        });
         // The session's own prompt, so the side question reads the transcript
         // under the instructions it was written under.
         let system = snapshot

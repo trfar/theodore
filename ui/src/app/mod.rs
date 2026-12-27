@@ -587,7 +587,11 @@ impl App {
             alert_modal: AlertModal::new(),
             help_modal: HelpModal::new(),
             usage_modal: UsageModal::new(),
-            btw_modal: BtwModal::new(typewriter, ui_config.thinking_lines),
+            btw_modal: BtwModal::new(
+                typewriter,
+                ui_config.thinking_lines,
+                ui_config.max_input_lines,
+            ),
             float_mgr: FloatManager::new(),
             search_modal: SearchModal::new(),
             file_picker: FilePickerModal::new(),
@@ -1405,10 +1409,10 @@ impl App {
                 self.usage_modal.handle_key(key);
                 Some(vec![])
             }
-            KeyboardOwner::Btw => {
-                self.btw_modal.handle_key(key);
-                Some(vec![])
-            }
+            KeyboardOwner::Btw => Some(match self.btw_modal.handle_key(key) {
+                Some(question) => vec![Action::BtwFollowup(question)],
+                None => vec![],
+            }),
             KeyboardOwner::FocusedFloat
                 if key::QUIT.matches(key) && self.holds_keyboard(KeyboardOwner::Permission) =>
             {
@@ -2511,7 +2515,7 @@ impl App {
             | self.tick_error_expiry()
             | self.poll_paste()
             | self.poll_mouse_paste()
-            | self.btw_modal.poll()
+            | self.tick_btw()
             | self.status_bar.poll_branch_update()
             | self.status_bar.clear_expired_hint()
             | self.model_picker.refresh()
@@ -2524,6 +2528,16 @@ impl App {
             | self.tick_input_changed()
             | self.tick_background_moves()
             | Dirty::any(self.chats.iter_mut().map(|chat| chat.messages_panel.tick()))
+    }
+
+    /// A follow-up queued while an answer streamed goes out on the tick
+    /// that drains its `Done`, so typing it early never loses it.
+    fn tick_btw(&mut self) -> Dirty {
+        let dirty = self.btw_modal.poll();
+        if let Some(question) = self.btw_modal.take_pending() {
+            self.pending_actions.push(Action::BtwFollowup(question));
+        }
+        dirty
     }
 
     pub(crate) fn open_alert(&mut self, message: String) {
@@ -2651,8 +2665,8 @@ impl App {
             | KeyboardOwner::PlanForm
             | KeyboardOwner::Help
             | KeyboardOwner::Usage
-            | KeyboardOwner::Btw
             | KeyboardOwner::Queue => {}
+            KeyboardOwner::Btw => self.btw_modal.handle_paste(text),
             KeyboardOwner::Permission => self.permission_prompt.handle_paste(text),
             KeyboardOwner::FocusedFloat | KeyboardOwner::FocusedSplit => {
                 self.dispatch_focused_window(&Pressed::Paste(text.to_owned()), turn);

@@ -51,10 +51,12 @@ impl App {
         input: Option<Position>,
         prompt: Option<Position>,
         picker: Option<Position>,
+        btw: Option<Position>,
     ) -> Option<Position> {
         match owner {
             KeyboardOwner::Chat => input,
             KeyboardOwner::Permission => prompt,
+            KeyboardOwner::Btw => btw,
             KeyboardOwner::FocusedFloat | KeyboardOwner::FocusedSplit => {
                 self.float_mgr.focused_caret()
             }
@@ -69,7 +71,6 @@ impl App {
             | KeyboardOwner::PlanForm
             | KeyboardOwner::Help
             | KeyboardOwner::Usage
-            | KeyboardOwner::Btw
             | KeyboardOwner::Queue => None,
         }
     }
@@ -105,25 +106,28 @@ impl App {
         let render_chat = self.active_chat;
         let owner = self.keyboard_owner();
 
-        let ((overlay_rect, caret, prompt_caret, picker_caret), thumbs) = Thumbs::record(|| {
-            self.render_background(frame);
-            self.render_messages(frame, &layout, render_chat);
-            let (caret, prompt_caret) = self.render_bottom_panel(frame, &layout);
-            self.render_splits(frame, &layout);
-            let (overlay_rect, picker_caret) = self.render_picker_overlays(frame, &layout, owner);
-            self.render_status_bar(frame, layout.status_area, render_chat);
-            let overlay_rect = self.render_top_modals(frame, overlay_rect, caret);
-            (overlay_rect, caret, prompt_caret, picker_caret)
-        });
+        let ((overlay_rect, caret, prompt_caret, picker_caret, btw_caret), thumbs) =
+            Thumbs::record(|| {
+                self.render_background(frame);
+                self.render_messages(frame, &layout, render_chat);
+                let (caret, prompt_caret) = self.render_bottom_panel(frame, &layout);
+                self.render_splits(frame, &layout);
+                let (overlay_rect, picker_caret) =
+                    self.render_picker_overlays(frame, &layout, owner);
+                self.render_status_bar(frame, layout.status_area, render_chat);
+                let (overlay_rect, btw_caret) = self.render_top_modals(frame, overlay_rect, caret);
+                (overlay_rect, caret, prompt_caret, picker_caret, btw_caret)
+            });
         self.register_zones(&layout, overlay_rect);
         self.apply_selection(frame, render_chat, &thumbs);
-        self.keyboard_caret(owner, caret, prompt_caret, picker_caret)
+        self.keyboard_caret(owner, caret, prompt_caret, picker_caret, btw_caret)
     }
 
     /// Whether the terminal draws the caret. Only the chat input stopped
     /// painting its own; every other field still paints one.
     pub(crate) fn shows_terminal_cursor(&self) -> bool {
         self.keyboard_owner() == KeyboardOwner::Chat
+            || (self.keyboard_owner() == KeyboardOwner::Btw && self.btw_modal.is_typing())
     }
 
     /// The shape a plugin set with `project.ui.set_cursor_shape`, None if no
@@ -377,9 +381,9 @@ impl App {
         frame: &mut Frame,
         mut overlay_rect: Rect,
         caret: Option<Position>,
-    ) -> Rect {
+    ) -> (Rect, Option<Position>) {
         let full = frame.area();
-        let r = self.btw_modal.view(frame, full);
+        let (r, btw_caret) = self.btw_modal.view(frame, full);
         if r.width > 0 {
             overlay_rect = r;
         }
@@ -407,7 +411,7 @@ impl App {
         if r.width > 0 {
             overlay_rect = r;
         }
-        overlay_rect
+        (overlay_rect, btw_caret)
     }
 
     fn render_status_bar(&mut self, frame: &mut Frame, status_area: Rect, render_chat: usize) {

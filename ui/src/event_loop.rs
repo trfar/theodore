@@ -2604,6 +2604,14 @@ impl<'t> EventLoop<'t> {
                     slot.model.clone(),
                 );
             }
+            Action::BtwFollowup(question) => {
+                let slot = self.sessions[idx].slot.load_full();
+                self.sessions[idx].app.start_btw_followup(
+                    question,
+                    Arc::clone(&slot.provider),
+                    slot.model.clone(),
+                );
+            }
             Action::PreparePack(command) => self.start_pack(idx, command),
             Action::Suspend if !terminal::can_suspend() => {
                 self.sessions[idx].app.flash(SUSPEND_UNAVAILABLE_MSG.into())
