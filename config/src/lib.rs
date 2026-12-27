@@ -107,6 +107,7 @@ pub const DEFAULT_BUILTINS: &[&str] = &[
     "index",
     "list",
     "memory",
+    "permissions",
     "question",
     "read",
     "sessions",
@@ -124,7 +125,7 @@ pub const DEFAULT_BUILTINS: &[&str] = &[
 /// Used by validation to allow `plugins.<name>` keys for bundled plugins.
 pub const ALL_BUNDLED_PLUGINS: &[&str] = &[
     "bash", "batch", "code_execution", "completion", "edit", "glob", "grep",
-    "index", "lib", "list", "memory", "question", "read", "sessions", "skill",
+    "index", "lib", "list", "memory", "permissions", "question", "read", "sessions", "skill",
     "task", "thinking", "todo_write", "view_image", "webfetch", "websearch",
     "write", "docsearch", "lazygit",
 ];
@@ -135,7 +136,7 @@ pub const PROVIDER_BUILTINS: &[&str] = &[];
 
 /// The [`DEFAULT_BUILTINS`] that only add UI or commands and register no tool,
 /// so their names stay free.
-pub const NON_TOOL_BUILTINS: &[&str] = &["completion", "sessions", "thinking"];
+pub const NON_TOOL_BUILTINS: &[&str] = &["completion", "permissions", "sessions", "thinking"];
 
 /// Tools the edit plugin provides alongside `edit`, toggled through its options.
 pub const EDIT_SUB_TOOLS: &[&str] = &["edit_lines", "insert_lines", "multiedit"];

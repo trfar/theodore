@@ -175,6 +175,10 @@ static BUNDLED_PLUGINS: &[BundledPlugin] = &[
         dir: include_dir!("$CARGO_MANIFEST_DIR/../plugins/task"),
     },
     BundledPlugin {
+        name: "permissions",
+        dir: include_dir!("$CARGO_MANIFEST_DIR/../plugins/permissions"),
+    },
+    BundledPlugin {
         name: "code_execution",
         dir: include_dir!("$CARGO_MANIFEST_DIR/../plugins/code_execution"),
     },

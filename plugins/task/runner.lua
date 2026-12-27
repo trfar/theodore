@@ -43,6 +43,11 @@ local opts = theodore.api.register_options({
     min = -1,
     desc = "Days to keep a failed subagent's checkpoint for resume. -1 keeps them forever.",
   },
+  live_lines = {
+    default = 3,
+    min = 0,
+    desc = "Recent subagent steps shown under each task row in /tasks.",
+  },
 })
 
 local schema = {
@@ -98,6 +103,7 @@ if opts.allow_background then
 end
 
 Runner.allow_background = opts.allow_background
+Runner.live_lines = opts.live_lines
 Runner.schema = schema
 
 local slots = theodore.async.semaphore(opts.max_concurrent)

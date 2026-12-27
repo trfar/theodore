@@ -11,14 +11,7 @@ local TextInput = require("theodore.text_input")
 local ListPicker = require("theodore.list_picker")
 local ListNav = require("theodore.list_nav")
 local Rows = require("picker_rows")
-
-local opts = theodore.api.register_options({
-  live_lines = {
-    default = 3,
-    min = 0,
-    desc = "Recent subagent steps shown under each task row in /tasks.",
-  },
-})
+local Runner = require("runner")
 
 local TITLE = " Tasks "
 local FILTER_PREFIX = "❯ "
@@ -197,7 +190,7 @@ local function render()
     -- The last few steps of a subagent, under its row, so what it is doing
     -- shows without opening its tab. Only `task` calls run subagents.
     if task and task.tool == "task" and task.recent and #task.recent > 0 then
-      local shown = math.min(#task.recent, opts.live_lines)
+      local shown = math.min(#task.recent, Runner.live_lines)
       local failed = 0
       for _, step in ipairs(task.recent) do
         if step.is_error then

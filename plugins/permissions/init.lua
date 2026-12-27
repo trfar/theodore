@@ -45,7 +45,10 @@ local function open()
     end
     local result = ListPicker.open(items, {
       title = " Permissions ",
-      footer = "Ctrl+D twice: remove · Esc: close",
+      footer = {
+        { "Ctrl+D", "remove" },
+        { "Esc", "close" },
+      },
       key = function(item)
         return item.origin .. "|" .. item.tool .. "|" .. (item.scope or "*") .. "|" .. item.effect
       end,
