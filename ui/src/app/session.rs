@@ -258,6 +258,7 @@ impl App {
             thinking: Some(state.thinking_intent().into()),
             fast: state.fast_intent(),
             yolo: self.permissions.persisted_yolo(),
+            lockdown: self.permissions.persisted_lockdown(),
             pending_background: self.live_mailbox().map_or_else(
                 || state.session.meta.pending_background.clone(),
                 SessionMailbox::unsettled,
@@ -438,6 +439,7 @@ impl App {
         self.permissions
             .load_session_rules(stored_to_rules(&meta.session_rules));
         self.permissions.set_session_yolo(meta.yolo);
+        self.permissions.set_session_lockdown(meta.lockdown);
     }
 
     /// Resume at process start, or a stored session loaded, forked or handed
@@ -565,6 +567,7 @@ impl App {
             input_draft_writers: None,
             queued_messages: Vec::new(),
             yolo: self.permissions.persisted_yolo(),
+            lockdown: self.permissions.persisted_lockdown(),
             pending_background: Vec::new(),
         };
         open

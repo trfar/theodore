@@ -8,8 +8,8 @@ use storage::input_history::InputHistory;
 use storage::paths;
 
 use super::{
-    App, BTW_USAGE_MSG, COMMAND_DEPTH_MSG, MAX_COMMAND_DEPTH, QUIT_COMMAND, QueuedMessage,
-    UNKNOWN_COMMAND_PREFIX, YOLO_OFF_MSG, YOLO_ON_MSG,
+    App, BTW_USAGE_MSG, COMMAND_DEPTH_MSG, LOCKDOWN_OFF_MSG, LOCKDOWN_ON_MSG, MAX_COMMAND_DEPTH,
+    QUIT_COMMAND, QueuedMessage, UNKNOWN_COMMAND_PREFIX, YOLO_OFF_MSG, YOLO_ON_MSG,
 };
 use crate::components::command::ParsedCommand;
 use crate::components::{Action, ExitRequest, Status};
@@ -80,11 +80,14 @@ impl App {
                 self.flash(msg.into());
                 vec![]
             }
+            ":lockdown" => {
+                let enabled = self.permissions.toggle_lockdown();
+                let msg = if enabled { LOCKDOWN_ON_MSG } else { LOCKDOWN_OFF_MSG };
+                self.flash(msg.into());
+                vec![]
+            }
             QUIT_COMMAND => self.quit(),
             ":reload" => self.reload(cmd.bang),
-            // Typing `/trust` is the consent, exactly like `project trust add
-            // --yes`, so there is no second question to ask here.
-            ":trust" => self.trust_folder(),
             name @ (":packupdate" | ":packdel") => {
                 match PackCommand::parse(name, &cmd.args, cmd.bang) {
                     Ok(command) => vec![Action::PreparePack(command)],

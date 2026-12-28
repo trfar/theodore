@@ -539,6 +539,7 @@ impl<'h> Agent<'h> {
         // Plan mode is in no rendered prompt, so only the agent knows it.
         let now = LiveFacts {
             plan: self.mode.plan_path().map(Path::to_path_buf),
+            lockdown: self.permissions.is_lockdown(),
             prompt: self.prompt_facts.clone(),
         };
         if let Some(update) = self

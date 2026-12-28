@@ -49,7 +49,7 @@ const UNTRUSTED_NOTICE: &str = "folder not trusted, project answers last for thi
 /// survives a restart is the global one and the prompt has to name it.
 const UNTRUSTED_DURABLE_ANSWER: &str = "use D to save a deny that outlives this session";
 const TRUST_TO_SAVE_NOTICE: &str =
-    "/trust saves later project answers here, this folder has no .project files to load";
+    "`project trust add` saves later project answers here, this folder has no .project files to load";
 
 const CONFIRM_ALLOW_PROJECT_HINTS: &[(&str, &str)] = &[
     ("Enter / y", "Confirm allow-always (project)"),
@@ -128,7 +128,7 @@ pub(crate) enum PromptState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectAnswers {
     Saved,
-    /// Untrusted, and `/trust` would load nothing. Only here may the prompt
+    /// Untrusted, and granting trust would load nothing. Only here may the prompt
     /// suggest it, because anywhere else that yes runs the repository's code.
     SessionUntilTrusted,
     SessionOnly,

@@ -284,9 +284,10 @@ async fn rebuild(
     if load_env {
         // This calls `std::env::set_var`. On the startup grant path nothing
         // long-lived exists yet, so the join above is the whole story. The only
-        // site that reaches it with threads alive is `/trust`, a rare explicit
-        // action, and only after the join: tokio's worker threads may still
-        // be parked.
+        // site that reaches it with threads alive is a reload after the store
+        // changed (e.g. `project trust add` in another terminal), a rare
+        // explicit action, and only after the join: tokio's worker threads may
+        // still be parked.
         load_env_files(&trust.config);
     }
 
@@ -566,8 +567,8 @@ pub async fn run(mut cli: Cli, mut legacy_notice: Option<String>) -> Result<()> 
                 let started = Instant::now();
                 let last_good = (stack.config.clone(), stack.model.clone());
                 let was_trusted = trust.config.is_trusted();
-                // Re-read the store: a `/trust` grant, or a `project trust add`
-                // run in another terminal, only takes effect from here.
+                // Re-read the store: a `project trust add` run in another
+                // terminal only takes effect from here.
                 trust = project::resolve(&storage, &cwd, mode);
                 let (new_stack, new_warnings, pack_report) = rebuild(
                     &launch,

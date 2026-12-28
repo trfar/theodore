@@ -150,7 +150,8 @@ pub struct EventLoopParams {
     pub ui_waker: UiWaker,
     pub lua_event_handle: EventHandle,
     pub model_policy: Arc<ModelPolicy>,
-    /// What `/trust` would grant and what the `[restricted]` indicator reports.
+    /// The trust state this run started with, as the `[restricted]` indicator
+    /// reports it.
     pub trust: TrustState,
     /// The mailboxes the generation before handed over, held until this one
     /// registered its own.

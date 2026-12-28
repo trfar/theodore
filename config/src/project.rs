@@ -192,8 +192,8 @@ pub enum TrustState {
     Vacant(TrustQuestion),
     /// Gated files present, no answer recorded. This is what the card asks.
     Unanswered(TrustQuestion),
-    /// A recorded `Never`, even if the folder ships nothing now. Indicator and
-    /// `/trust`, no card.
+    /// A recorded `Never`, even if the folder ships nothing now. Indicator
+    /// only, no card.
     Declined(TrustQuestion),
 }
 
@@ -220,8 +220,8 @@ impl TrustState {
         }
     }
 
-    /// What a typed `/trust` or `project trust add` says yes to. Typing the
-    /// command is the consent, so it may overturn a `Never`.
+    /// What `project trust add` says yes to. Running the command is the
+    /// consent, so it may overturn a `Never`.
     pub fn grantable(&self) -> Option<&TrustQuestion> {
         match self {
             TrustState::Unanswered(question)
@@ -430,7 +430,7 @@ fn resolve_recorded(storage: &StateDir, config: TheodoreConfig) -> ProjectDecisi
 }
 
 /// Records a yes. One of two writers of an interactive decision, shared by the
-/// card, the `trust.paths` auto-grant, `/trust` and `project trust add`, so what
+/// card, the `trust.paths` auto-grant and `project trust add`, so what
 /// gets recorded can never drift from what was shown.
 ///
 /// A failure is reported, not fatal: the folder stays trusted for this process,
@@ -470,8 +470,8 @@ pub fn deny(storage: &StateDir, question: &TrustQuestion) -> Result<(), String> 
 /// Records an answer and returns the decision the rest of the run uses. The
 /// card and the policy auto-grant both land here, so what was written down and
 /// what this process does cannot disagree. A folder that already has an answer
-/// comes back untouched, so neither can overturn a `Never`. `/trust` and
-/// `project trust add` may, and call [`grant`] directly.
+/// comes back untouched, so neither can overturn a `Never`. `project trust
+/// add` may, and calls [`grant`] directly.
 ///
 /// A store that refused the write keeps the grant the user just gave for this
 /// process and reports it, which is the one documented exception to "any

@@ -1130,7 +1130,7 @@ async fn input_decorate(
 ///   Enter sends after a login.
 /// - A `!` or `!!` line needs `run`.
 /// - A `/` command needs what `theodore.api.run_command` needs for it, so
-///   `/yolo`, `/trust`, `/packupdate` and `/packdel` always fail.
+///   `/yolo`, `/packupdate` and `/packdel` always fail.
 ///
 /// Besides the cases in [offsets and versions](#offsets-and-versions), the
 /// call fails, and the input stays as it is, when:

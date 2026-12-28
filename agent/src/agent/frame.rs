@@ -32,6 +32,8 @@ use crate::tools::{BoxFuture, RequestTools, ToolRegistry};
 const UPDATE_OPEN: &str = "<context-update>\nThis changed since the conversation started and replaces what the system prompt says about it.\n\n";
 const UPDATE_CLOSE: &str = "\n</context-update>";
 pub(crate) const PLAN_ENDED: &str = "Plan mode ended. You may edit files again.";
+pub(crate) const LOCKDOWN_ON: &str = "Lockdown is on. You have no network access: no web search, no fetching URLs, no curl, wget, SSH or other network commands, no downloading or uploading files, and no reaching other machines on the network. Do not try to get around this with a different tool or command. If the user asks for something that needs the network, say you cannot access outside networks and work only with local files instead.";
+pub(crate) const LOCKDOWN_OFF: &str = "Lockdown ended. Network tools are available again.";
 const INSTRUCTIONS_GONE: &str = "No project instructions apply anymore.";
 const FINGERPRINT_BYTES: usize = 16;
 pub(crate) const FRAME_REBUILT: &str =
@@ -354,6 +356,11 @@ pub(crate) fn context_update(
     match &update.plan {
         Some(PlanChange::Entered(path)) => parts.push(plan_text(path, prompts)),
         Some(PlanChange::Ended) => parts.push(PLAN_ENDED.to_owned()),
+        None => {}
+    }
+    match update.lockdown {
+        Some(true) => parts.push(LOCKDOWN_ON.to_owned()),
+        Some(false) => parts.push(LOCKDOWN_OFF.to_owned()),
         None => {}
     }
     for (key, content) in &update.hints {

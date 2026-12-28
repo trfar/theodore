@@ -291,6 +291,32 @@ pub fn is_tool_enabled(disabled_tools: &[String], name: &str) -> bool {
     !disabled_tools.iter().any(|s| s == name)
 }
 
+/// Names of every tool that reaches the network: ones declaring `net` reach,
+/// plus the web tools by name in case a plugin left its reach undeclared.
+/// Lockdown excludes these from the request entirely, so the model never sees
+/// them and the `code_execution` sandbox cannot reach them through the same
+/// filter. `bash` is not listed: it stays, and lockdown denies its network
+/// commands in the permission check instead.
+pub fn network_tool_names(registry: &ToolRegistry) -> Vec<String> {
+    let mut names: Vec<String> = registry
+        .iter()
+        .iter()
+        .filter(|entry| {
+            entry
+                .tool
+                .reach()
+                .is_some_and(|reach| reach.permission() == Some(config::Permission::Net))
+        })
+        .map(|entry| entry.name().to_owned())
+        .collect();
+    for name in ["websearch", "webfetch"] {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
 pub const BASH_TOOL_NAME: &str = "bash";
 pub const CODE_EXECUTION_TOOL_NAME: &str = "code_execution";
 pub const EDIT_TOOL_NAME: &str = "edit";

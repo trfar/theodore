@@ -29,6 +29,9 @@ pub struct LiveFacts {
     /// `Some` in plan mode. Never part of a rendered system prompt, so every
     /// frame starts without it and entering plan mode is an update.
     pub plan: Option<PathBuf>,
+    /// Lockdown, like plan mode: never part of a rendered system prompt, so
+    /// every frame starts unlocked and toggling it is an update.
+    pub lockdown: bool,
     /// `None` under a prompt the host wrote. Which facts it states is
     /// unknown, so none of them are tracked.
     pub prompt: Option<PromptFacts>,
@@ -57,6 +60,8 @@ pub struct FactsUpdate {
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lockdown: Option<bool>,
     /// `None` for a hint that no longer applies.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hints: BTreeMap<String, Option<String>>,
@@ -74,6 +79,9 @@ impl LiveFacts {
             Some(PlanChange::Entered(path)) => self.plan = Some(path.clone()),
             Some(PlanChange::Ended) => self.plan = None,
             None => {}
+        }
+        if let Some(lockdown) = update.lockdown {
+            self.lockdown = lockdown;
         }
         let Some(prompt) = &mut self.prompt else {
             return;
@@ -104,6 +112,7 @@ impl LiveFacts {
                 Some(path) => PlanChange::Entered(path.clone()),
                 None => PlanChange::Ended,
             }),
+            lockdown: (self.lockdown != now.lockdown).then_some(now.lockdown),
             ..FactsUpdate::default()
         };
         let (Some(told), Some(now)) = (&self.prompt, &now.prompt) else {
@@ -187,6 +196,7 @@ impl StoredFrame {
     pub fn facts_at_start(&self) -> LiveFacts {
         let mut facts = LiveFacts {
             plan: None,
+            lockdown: false,
             prompt: self.facts.clone(),
         };
         facts.apply(&self.inherited);

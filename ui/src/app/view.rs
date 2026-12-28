@@ -448,6 +448,7 @@ impl App {
             fast: opts.fast,
             restricted: self.trust.question().is_some(),
             yolo: self.permissions.is_yolo(),
+            lockdown: self.permissions.is_lockdown(),
             plugin_segments: self.hints.get().map_or_else(Vec::new, |snap| {
                 snap.visible_segments(self.state.session.id)
                     .map(|segment| (segment.text.clone(), segment.style.clone()))

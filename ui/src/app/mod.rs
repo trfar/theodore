@@ -67,7 +67,7 @@ use agent::{
     AgentEvent, Envelope, SessionMailbox, SharedBuf, SharedMessages, ToolPart,
 };
 use config::UiConfig;
-use config::project::{self, GatedFile, TrustState};
+use config::project::TrustState;
 use lua::agent_autocmd::HostEvent;
 use lua::{
     BuiltinAction, ChatItem, EventHandle, HintReader, HintSnapshot, InputDecorate, InputEdit,
@@ -143,14 +143,11 @@ const PLAN_ACTION_ANSWER_WAIT: Duration =
 const THINKING_UNSUPPORTED_MSG: &str = "Thinking requires a model that supports it";
 const YOLO_ON_MSG: &str = "YOLO mode enabled";
 const YOLO_OFF_MSG: &str = "YOLO mode disabled";
+const LOCKDOWN_ON_MSG: &str = "Lockdown enabled: network access disabled";
+const LOCKDOWN_OFF_MSG: &str = "Lockdown disabled";
 const BTW_USAGE_MSG: &str = "Usage: /btw <question>";
 const SHELL_CD_REFUSED_MSG: &str = "Only /cd can change the working directory";
 const UNKNOWN_COMMAND_PREFIX: &str = "Unknown command:";
-pub(crate) const NOTHING_TO_TRUST_MSG: &str = "nothing to trust in this folder";
-pub(crate) const ALREADY_TRUSTED_MSG: &str = "this folder is already trusted";
-pub(crate) const TRUSTED_VACANT_MSG: &str =
-    "Trusted this folder, project answers are saved from now on";
-const TRUSTED_PREFIX: &str = "Trusted this folder: ";
 const PACK_CHANGES_DECLINED: &str = "Package changes declined";
 pub(crate) const HELD_KEYS_DROPPED: &str =
     "Dropped the keys typed before a prompt opened, so they could not answer it";
@@ -483,7 +480,7 @@ pub struct App {
     pub(crate) storage: StateDir,
     /// The folder trust state this run was started with. Frozen at startup on
     /// purpose: a kind the project adds mid-session is not something the user
-    /// was shown, so `/trust` must not cover it and the next start asks.
+    /// was shown, so the next start asks.
     pub(crate) trust: TrustState,
     pub(crate) usage_slot: Arc<ArcSwapOption<Vec<ProviderQuota>>>,
     /// The model picked for this tab while its provider is still building.
@@ -2276,30 +2273,6 @@ impl App {
         let running = self.background_everywhere();
         if !force && self.warn_if_running(running, RELOAD_ONE_RUNNING, RELOAD_MANY_RUNNING_SUFFIX) {
             return vec![];
-        }
-        self.quit_with(ExitRequest::Reload)
-    }
-
-    /// `project trust` lives outside the TUI, so without this a "not now" or a
-    /// `.project/` created mid-session is unrecoverable without quitting.
-    fn trust_folder(&mut self) -> Vec<Action> {
-        let Some(question) = self.trust.grantable().cloned() else {
-            let reason = match self.trust {
-                TrustState::Trusted => ALREADY_TRUSTED_MSG,
-                _ => NOTHING_TO_TRUST_MSG,
-            };
-            self.flash(reason.into());
-            return Vec::new();
-        };
-        if let Err(error) = project::grant(&self.storage, &question) {
-            self.flash(error);
-            return Vec::new();
-        }
-        if question.present.is_empty() {
-            self.flash(TRUSTED_VACANT_MSG.into());
-        } else {
-            let covered: Vec<String> = question.present.iter().map(GatedFile::to_string).collect();
-            self.flash(format!("{TRUSTED_PREFIX}{}", covered.join(", ")));
         }
         self.quit_with(ExitRequest::Reload)
     }

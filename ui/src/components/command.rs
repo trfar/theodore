@@ -127,6 +127,13 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         plugin_access: PluginAccess::UserOnly,
     },
     BuiltinCommand {
+        name: ":lockdown",
+        description: "Toggle lockdown (deny all network access: web tools, curl, downloads)",
+        max_args: 0,
+        bang: false,
+        plugin_access: PluginAccess::UserOnly,
+    },
+    BuiltinCommand {
         name: ":quit",
         description: "Quit the application",
         max_args: 0,
@@ -139,13 +146,6 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         max_args: 0,
         bang: true,
         plugin_access: PluginAccess::Open,
-    },
-    BuiltinCommand {
-        name: ":trust",
-        description: "Trust this folder: load its project config and save project answers",
-        max_args: 0,
-        bang: false,
-        plugin_access: PluginAccess::UserOnly,
     },
     BuiltinCommand {
         name: ":packupdate",

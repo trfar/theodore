@@ -28,6 +28,7 @@ const FAST_LABEL: &str = " [fast]";
 const RESTRICTED_LABEL: &str = " [restricted]";
 const YOLO_LABEL: &str = " [Yolo]";
 const YOLO_DIM_FACTOR: f32 = 0.15;
+const LOCKDOWN_LABEL: &str = " [Lockdown]";
 
 pub struct UsageStats {
     pub context_size: u32,
@@ -59,6 +60,9 @@ pub struct StatusBarContext<'a> {
     /// with no `.project` at all.
     pub restricted: bool,
     pub yolo: bool,
+    /// Lockdown: the model is cut off from the network. Full error red, not
+    /// dimmed like yolo, because it is a hard restriction, not a convenience.
+    pub lockdown: bool,
     pub plugin_segments: Vec<(String, String)>,
 }
 
@@ -189,6 +193,10 @@ impl StatusBar {
                 YOLO_LABEL,
                 theme::dim_style(theme::current().error, YOLO_DIM_FACTOR),
             ));
+        }
+
+        if ctx.lockdown {
+            left_spans.push(Span::styled(LOCKDOWN_LABEL, theme::current().error));
         }
 
         if !ctx.auto_scroll {

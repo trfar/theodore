@@ -46,6 +46,88 @@ const SHELL_KEYWORDS: [&str; 15] = [
     "select", "function", "time",
 ];
 
+/// Tools that only exist to reach the network. Lockdown denies them by name,
+/// whatever their reach declaration says.
+const NETWORK_TOOLS: [&str; 2] = ["websearch", "webfetch"];
+/// Why lockdown denied a call. Shown to the model verbatim, so it names the
+/// mode and the way out instead of leaving the model to probe for one.
+const LOCKDOWN_REASON: &str =
+    "lockdown: network access is disabled, do not try a different tool or command to reach the network";
+
+/// Programs whose job is to open a network connection. Any one of them in a
+/// bash scope denies the call under lockdown, including against loopback: the
+/// mode is harsh on purpose, and a local listener is still a network path.
+const NETWORK_PROGRAMS: &[&str] = &[
+    "curl", "wget", "nc", "netcat", "ncat", "socat", "ssh", "scp", "sftp", "ftp", "ftps", "telnet",
+    "ping", "ping6", "dig", "nslookup", "host", "traceroute", "aria2c", "axel", "http", "https",
+    "get", "post", "rclone", "aria2",
+];
+
+/// Subcommands that fetch or push over the network, keyed by program.
+fn network_subcommand(program: &str, sub: &str) -> bool {
+    match program {
+        "git" => matches!(
+            sub,
+            "clone" | "fetch" | "pull" | "push" | "ls-remote" | "remote"
+        ),
+        "npm" | "pnpm" | "yarn" | "bun" => matches!(sub, "install" | "add" | "update" | "fetch"),
+        "pip" | "pip3" => matches!(sub, "install" | "download"),
+        "cargo" => matches!(sub, "fetch" | "update"),
+        "go" => sub == "get",
+        "docker" | "podman" => matches!(sub, "pull" | "push"),
+        "apt" | "apt-get" => matches!(sub, "install" | "update" | "upgrade"),
+        _ => false,
+    }
+}
+
+/// Words inside an interpreter one-liner that mean it opens a connection.
+const NETWORK_CODE_MARKERS: &[&str] = &[
+    "socket", "urllib", "requests", "http.client", "httpx", "TcpStream", "UdpSocket", "net::",
+    "fetch(", "curl", "wget",
+];
+
+/// The program name behind a path, so `/usr/bin/curl` counts as `curl`.
+fn program_basename(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// Whether one bash scope (a single parsed command segment) touches the
+/// network. Heuristic on purpose: it reads the words the bash plugin parsed,
+/// so `curl https://x` and `python3 -c 'import socket'` are caught, while an
+/// encoded or dynamically built command can still slip past. Lockdown's hard
+/// guarantee for shells would need OS-level isolation; this is friction plus
+/// the model being told plainly, not a sandbox.
+fn bash_scope_touches_network(scope: &str) -> bool {
+    if scope.contains("://") || scope.contains("git@") {
+        return true;
+    }
+    let words: Vec<&str> = scope
+        .split(|c: char| c.is_whitespace() || matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (i, word) in words.iter().enumerate() {
+        let program = program_basename(word);
+        if NETWORK_PROGRAMS.contains(&program) {
+            return true;
+        }
+        if words
+            .get(i + 1)
+            .is_some_and(|sub| network_subcommand(program, sub))
+        {
+            return true;
+        }
+        if matches!(program, "python" | "python3" | "ruby" | "perl" | "node" | "php" | "sh" | "bash")
+            && words[i + 1..]
+                .iter()
+                .any(|w| matches!(*w, "-c" | "-e" | "--eval"))
+            && NETWORK_CODE_MARKERS.iter().any(|m| scope.contains(m))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn builtin_rules(cwd: &Path) -> Vec<PermissionRule> {
     let cwd_glob = format!(
         "{}/**",
@@ -332,6 +414,12 @@ pub struct PermissionManager {
     /// What `--yolo` / `always_yolo` seeded `yolo` with, so a session with no
     /// stored intent falls back to the flag instead of to off.
     seed_yolo: bool,
+    /// Lockdown: the user asked for no network access at all. Unlike yolo it
+    /// only ever denies, and it denies before yolo can allow.
+    lockdown: AtomicBool,
+    /// Whether the user set lockdown for this session themselves, which is
+    /// what makes it worth persisting.
+    lockdown_explicit: AtomicBool,
     default: DefaultEffect,
     tool_defaults: HashMap<ToolKey, DefaultEffect>,
     cwd: PathBuf,
@@ -395,6 +483,8 @@ impl PermissionManager {
             yolo: AtomicBool::new(config.yolo),
             yolo_explicit: AtomicBool::new(false),
             seed_yolo: config.yolo,
+            lockdown: AtomicBool::new(false),
+            lockdown_explicit: AtomicBool::new(false),
             default: config.default,
             tool_defaults: config.tool_defaults,
             cwd,
@@ -418,6 +508,8 @@ impl PermissionManager {
             yolo: AtomicBool::new(self.is_yolo()),
             yolo_explicit: AtomicBool::new(self.yolo_explicit.load(Ordering::Relaxed)),
             seed_yolo: self.seed_yolo,
+            lockdown: AtomicBool::new(self.is_lockdown()),
+            lockdown_explicit: AtomicBool::new(self.lockdown_explicit.load(Ordering::Relaxed)),
             default: self.default,
             tool_defaults: self.tool_defaults.clone(),
             cwd: self.cwd.clone(),
@@ -488,6 +580,18 @@ impl PermissionManager {
         plan_path: Option<&Path>,
         session_id: Option<&SessionRef>,
     ) -> PermissionCheck {
+        // Lockdown first, ahead of deny rules, yolo and every allow: it is a
+        // mode the user switched on to be kept off the network, so nothing a
+        // rule or a prompt could say reopens it.
+        if self.lockdown.load(Ordering::Relaxed) && let ToolKey::Native(name) = tool {
+            let denied = NETWORK_TOOLS.contains(&name.as_ref())
+                || (name.as_ref() == BASH_TOOL
+                    && scopes.iter().any(|scope| bash_scope_touches_network(scope)));
+            if denied {
+                info!(tool = %tool, "denied by lockdown");
+                return PermissionCheck::Denied(LOCKDOWN_REASON.to_string());
+            }
+        }
         let session = self.session_rules();
         let config = self.config_rules();
         let plugin = self.plugin_rules.snapshot();
@@ -649,6 +753,33 @@ impl PermissionManager {
         self.yolo_explicit
             .load(Ordering::Relaxed)
             .then(|| self.is_yolo())
+    }
+
+    /// The explicit toggle, like yolo: it claims the session's intent, so a
+    /// lockdown set once is remembered on resume.
+    pub fn toggle_lockdown(&self) -> bool {
+        let enabled = !self.lockdown.fetch_xor(true, Ordering::Relaxed);
+        self.lockdown_explicit.store(true, Ordering::Relaxed);
+        enabled
+    }
+
+    /// Restores whatever a session stored. `None` means the user never set
+    /// lockdown for it, which is off: there is no flag or config that seeds
+    /// lockdown, it only ever comes from `:lockdown`.
+    pub fn set_session_lockdown(&self, stored: Option<bool>) {
+        self.lockdown.store(stored.unwrap_or(false), Ordering::Relaxed);
+        self.lockdown_explicit.store(stored.is_some(), Ordering::Relaxed);
+    }
+
+    pub fn is_lockdown(&self) -> bool {
+        self.lockdown.load(Ordering::Relaxed)
+    }
+
+    /// What the session may persist, like [`Self::persisted_yolo`].
+    pub fn persisted_lockdown(&self) -> Option<bool> {
+        self.lockdown_explicit
+            .load(Ordering::Relaxed)
+            .then(|| self.is_lockdown())
     }
 
     /// Outside-cwd paths are not blocked here. They flow through the normal
@@ -1173,5 +1304,101 @@ fn write_rule_dir(scope: &str) -> PathBuf {
             spelled.to_path_buf()
         }
         _ => landing_dir.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manager(yolo: bool) -> PermissionManager {
+        PermissionManager::new(
+            PermissionsConfig {
+                default: DefaultEffect::Prompt,
+                rules: vec![],
+                yolo,
+                ..Default::default()
+            },
+            PathBuf::from("/tmp"),
+            TheodoreConfig::discover(Path::new("/tmp")),
+            Arc::default(),
+        )
+    }
+
+    fn native(name: &str) -> ToolKey {
+        ToolKey::Native(name.into())
+    }
+
+    #[test]
+    fn lockdown_denies_web_tools_under_yolo() {
+        let pm = manager(true);
+        assert!(pm.toggle_lockdown());
+        for tool in ["websearch", "webfetch"] {
+            assert!(
+                matches!(
+                    pm.check(&native(tool), "https://example.com", None),
+                    PermissionCheck::Denied(ref reason) if reason.contains("lockdown")
+                ),
+                "{tool} must be denied under lockdown even with yolo on"
+            );
+        }
+    }
+
+    #[test]
+    fn lockdown_denies_network_bash_but_allows_local() {
+        let pm = manager(true);
+        pm.toggle_lockdown();
+        for command in [
+            "curl https://example.com",
+            "wget -qO- http://example.com",
+            "git clone https://example.com/repo.git",
+            "ssh user@host",
+            "python3 -c 'import socket; socket.create_connection((\"h\", 80))'",
+        ] {
+            assert!(
+                matches!(
+                    pm.check(&native(BASH_TOOL), command, None),
+                    PermissionCheck::Denied(ref reason) if reason.contains("lockdown")
+                ),
+                "{command} must be denied under lockdown"
+            );
+        }
+        assert!(matches!(
+            pm.check(&native(BASH_TOOL), "cargo build", None),
+            PermissionCheck::Allowed
+        ));
+        assert!(matches!(
+            pm.check(&native("read"), "src/main.rs", None),
+            PermissionCheck::Allowed
+        ));
+    }
+
+    #[test]
+    fn lockdown_off_restores_yolo() {
+        let pm = manager(true);
+        pm.toggle_lockdown();
+        assert!(matches!(
+            pm.check(&native("websearch"), "rust", None),
+            PermissionCheck::Denied(_)
+        ));
+        assert!(!pm.toggle_lockdown());
+        assert!(matches!(
+            pm.check(&native("websearch"), "rust", None),
+            PermissionCheck::Allowed
+        ));
+    }
+
+    #[test]
+    fn lockdown_persists_only_when_explicit() {
+        let pm = manager(false);
+        assert_eq!(pm.persisted_lockdown(), None);
+        pm.toggle_lockdown();
+        assert_eq!(pm.persisted_lockdown(), Some(true));
+        pm.set_session_lockdown(None);
+        assert!(!pm.is_lockdown());
+        assert_eq!(pm.persisted_lockdown(), None);
+        pm.set_session_lockdown(Some(true));
+        assert!(pm.is_lockdown());
+        assert_eq!(pm.persisted_lockdown(), Some(true));
     }
 }

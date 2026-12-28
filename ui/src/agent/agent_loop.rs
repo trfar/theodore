@@ -26,13 +26,14 @@ async fn base_tools(
     vars: &Vars,
     model: &Model,
     config: &AgentConfig,
+    excluded: &[&str],
 ) -> RequestTools {
     RequestTools::build(
         ToolRegistry::global(),
         vars,
         model,
         config,
-        &[],
+        excluded,
     )
     .await
 }
@@ -211,11 +212,22 @@ impl AgentLoop {
             self.seed.config.clone(),
             Arc::clone(&self.host_prompt),
         ));
+        let permissions = Arc::clone(&self.seed.permissions);
         let context: RunContextBuilder = Arc::new(move |model| {
-            let (spec, model) = (Arc::clone(&spec), model.clone());
+            let (spec, model, permissions) =
+                (Arc::clone(&spec), model.clone(), Arc::clone(&permissions));
             Box::pin(async move {
                 let (vars, instructions, slots, config, host_prompt) = &*spec;
-                let tools = base_tools(vars, &model, config).await;
+                // Lockdown is read here, at run start: the network tools
+                // leave the request, and the frame rebuild that follows is
+                // what tells the model they are gone.
+                let excluded: Vec<String> = if permissions.is_lockdown() {
+                    ::agent::tools::network_tool_names(ToolRegistry::global())
+                } else {
+                    Vec::new()
+                };
+                let excluded: Vec<&str> = excluded.iter().map(String::as_str).collect();
+                let tools = base_tools(vars, &model, config, &excluded).await;
                 host_prompt.context(vars, instructions, slots, &model, tools)
             })
         });
