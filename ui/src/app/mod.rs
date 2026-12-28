@@ -495,6 +495,10 @@ pub struct App {
     pub(crate) mouse_paste_rx: Vec<oneshot::Receiver<Option<String>>>,
     storage_writer: Arc<StorageWriter>,
     last_sent: Option<Sent>,
+    /// The `updated_at` the tab was opened with. The first checkpoint after
+    /// construction restores it if reopen-time drift moved it, so opening a
+    /// session does not make it look just used. Taken by that checkpoint.
+    reopen_stamp: Option<u64>,
     pub(crate) shell: shell::ShellState,
     pub(crate) ui_config: UiConfig,
     pub(crate) permissions: Arc<PermissionManager>,
@@ -552,6 +556,7 @@ impl App {
         lua_event_handle: EventHandle,
     ) -> Self {
         scrollbar::set_enabled(ui_config.scrollbar);
+        let reopen_stamp = Some(session.session.updated_at);
         let state = SessionState::from_session(session, model, &storage);
         let typewriter = ui_config.typewriter_ms_per_char;
         let flash = ui_config.flash_duration();
@@ -629,6 +634,7 @@ impl App {
             mouse_paste_rx: vec![],
             storage_writer,
             last_sent: None,
+            reopen_stamp,
             shell: shell::ShellState::default(),
             ui_config,
             permissions,

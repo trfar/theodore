@@ -155,17 +155,32 @@ impl App {
     /// really changed something. No dirty flags and no per-event save calls,
     /// so there is nothing left to forget.
     pub(crate) fn checkpoint(&mut self) {
-        self.checkpoint_with(SOFT_SAVE_DELAY);
+        self.checkpoint_with(SOFT_SAVE_DELAY, false);
     }
 
     /// A checkpoint for the paths that get no later frame, so a draft typed a
     /// keystroke ago still reaches disk: shutdown, and swapping the session out
     /// from under the tab.
     pub(crate) fn checkpoint_now(&mut self) {
-        self.checkpoint_with(Duration::ZERO);
+        self.checkpoint_with(Duration::ZERO, false);
     }
 
-    pub(super) fn checkpoint_with(&mut self, soft_delay: Duration) {
+    /// `checkpoint_now` for `/reload`: the write still lands, but the session
+    /// keeps the `updated_at` it had when the reload started, so the picker
+    /// does not show every open tab as just used.
+    pub(crate) fn checkpoint_now_preserving(&mut self) {
+        self.checkpoint_with(Duration::ZERO, true);
+    }
+
+    pub(super) fn checkpoint_with(&mut self, soft_delay: Duration, preserve: bool) {
+        // A reload hands the tab back with the stamp it was opened with; the
+        // first checkpoint after that (and a reload shutdown) must not let
+        // reopen-time drift re-stamp it.
+        let preserve_stamp = if preserve {
+            Some(self.state.session.updated_at)
+        } else {
+            self.reopen_stamp.take()
+        };
         self.sync_subagents();
         let snapshot = self.shared_history.as_ref().map(|h| h.load_full());
         let meta = self.build_meta();
@@ -176,6 +191,11 @@ impl App {
             self.state.token_usage,
             |m| m.tool_uses().map(|(id, _, _)| id.to_owned()).collect(),
         );
+        if let Some(stamp) = preserve_stamp
+            && self.state.session.updated_at != stamp
+        {
+            self.state.session_mut().restore_updated_at(stamp);
+        }
 
         if !session_has_content(&self.state.session) {
             // A rewind to the first prompt empties a session already on disk,

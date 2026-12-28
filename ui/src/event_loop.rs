@@ -2796,7 +2796,13 @@ impl<'t> EventLoop<'t> {
             let SessionRuntime {
                 mut app, handles, ..
             } = rt;
-            app.checkpoint_now();
+            // A reload hands the same sessions back, so its checkpoint must
+            // not re-stamp them; a quit keeps the usual last-used stamp.
+            if matches!(exit, ExitRequest::Reload) {
+                app.checkpoint_now_preserving();
+            } else {
+                app.checkpoint_now();
+            }
             // `app` drops at the end of this iteration, closing the
             // channels the agent loop waits on, so `join_all` can finish.
             tabs.push(OpenSession {

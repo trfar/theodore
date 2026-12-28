@@ -1805,6 +1805,14 @@ where
         self.revision += 1;
     }
 
+    /// Puts `updated_at` back to a stamp a mutation just moved. A `/reload`
+    /// checkpoint saves what the tab holds without making the session look
+    /// freshly used, so the picker keeps the age it had before the reload.
+    /// Revisions stay as the mutation left them: the write is still owed.
+    pub fn restore_updated_at(&mut self, updated_at: u64) {
+        self.updated_at = updated_at;
+    }
+
     /// Every append cursor into the log is void from here on. Counted in
     /// `rewrites`, which snapshot adoption never touches, so a same-frame
     /// `set_history` cannot erase the void before the writer sees it.
@@ -2336,5 +2344,55 @@ where
         }
         remove_from_cwd_index(dir, id)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, PartialEq, Serialize, Deserialize)]
+    struct TestMsg {
+        text: String,
+    }
+
+    impl TitleSource for TestMsg {
+        fn first_user_text(&self) -> Option<&str> {
+            Some(&self.text)
+        }
+    }
+
+    /// A checkpoint that only moves meta must still be able to land without
+    /// re-stamping `updated_at`: that is what a `/reload` checkpoint does,
+    /// and the picker reads the stamp as last-used.
+    #[test]
+    fn restored_stamp_survives_a_meta_only_persist() {
+        let dir =
+            std::env::temp_dir().join(format!("theodore-sessions-test-{}", ProjectId::generate()));
+        let storage = StateDir::from_path(dir.clone());
+        let claim = SessionClaim::fresh(&storage);
+        let mut session = Session::<TestMsg, u32, String>::new("model", "/cwd");
+        session.id = claim.id();
+        session.updated_at = 1_000_000;
+        claim.persist(&session).expect("initial persist");
+
+        let mut arc = Arc::new(session);
+        let meta = SessionMeta {
+            context_size: 42,
+            ..Default::default()
+        };
+        Session::checkpoint(&mut arc, None, meta, 0, |_| Vec::new());
+        assert_ne!(
+            arc.updated_at, 1_000_000,
+            "the meta change alone moved the stamp"
+        );
+        Arc::make_mut(&mut arc).restore_updated_at(1_000_000);
+        claim.persist(&*arc).expect("meta-only persist");
+
+        let loaded =
+            Session::<TestMsg, u32, String>::load(claim.id(), &storage).expect("reload session");
+        assert_eq!(loaded.updated_at, 1_000_000);
+        assert_eq!(loaded.meta.context_size, 42);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
