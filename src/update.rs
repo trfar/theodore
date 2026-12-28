@@ -19,7 +19,6 @@ use storage::StorageError;
 
 #[cfg(unix)]
 const INSTALLER: Installer = Installer {
-    url: "https://raw.githubusercontent.com/trfar/theodore/main/install.sh",
     lang: "bash",
     suffix: ".sh",
     program: "sh",
@@ -33,7 +32,6 @@ const INSTALL_DIR_ENV: &str = "THEODORE_INSTALL_DIR";
 
 #[cfg(unix)]
 struct Installer {
-    url: &'static str,
     lang: &'static str,
     suffix: &'static str,
     program: &'static str,
@@ -45,7 +43,7 @@ pub enum UpdateError {
     #[cfg(unix)]
     #[error("failed to fetch {url}: {source}")]
     Fetch {
-        url: &'static str,
+        url: String,
         #[source]
         source: reqwest::Error,
     },
@@ -103,15 +101,19 @@ pub enum UpdateError {
 }
 
 #[cfg(unix)]
-async fn fetch_script() -> Result<String, UpdateError> {
+async fn fetch_script(tag: &str) -> Result<String, UpdateError> {
+    // Fetch the installer from the release just checked, not `main`: the
+    // script on main may target a different set of release assets than the
+    // one being installed.
+    let url = format!("https://raw.githubusercontent.com/trfar/theodore/v{tag}/install.sh");
     let fetch = |source| UpdateError::Fetch {
-        url: INSTALLER.url,
+        url: url.clone(),
         source,
     };
     let response = version::client()
         .build()
         .map_err(fetch)?
-        .get(INSTALLER.url)
+        .get(&url)
         .send()
         .await
         .map_err(fetch)?;
@@ -134,7 +136,7 @@ fn backup_binary(exe_path: &Path, backup_path: &Path) -> Result<(), UpdateError>
 }
 
 #[cfg(unix)]
-fn execute_script(script: &str, install_dir: &Path) -> Result<(), UpdateError> {
+fn execute_script(script: &str, install_dir: &Path, tag: &str) -> Result<(), UpdateError> {
     let mut tmp = tempfile::Builder::new()
         .suffix(INSTALLER.suffix)
         .tempfile()
@@ -149,6 +151,7 @@ fn execute_script(script: &str, install_dir: &Path) -> Result<(), UpdateError> {
     let status = std::process::Command::new(INSTALLER.program)
         .args(INSTALLER.args)
         .arg(tmp_path.as_os_str())
+        .arg(format!("v{tag}"))
         .env(INSTALL_DIR_ENV, install_dir)
         .status()
         .map_err(UpdateError::ExecScript)?;
@@ -250,7 +253,7 @@ pub async fn update(skip_confirm: bool, no_color: bool) -> Result<(), UpdateErro
     };
     let backup_path = backup_path()?;
 
-    let script = fetch_script().await?;
+    let script = fetch_script(&latest).await?;
 
     if no_color {
         println!("{script}");
@@ -265,7 +268,7 @@ pub async fn update(skip_confirm: bool, no_color: bool) -> Result<(), UpdateErro
 
     backup_binary(&exe_path, &backup_path)?;
 
-    execute_script(&script, &install_dir)?;
+    execute_script(&script, &install_dir, &latest)?;
 
     println!();
     println!("Updated successfully.");
