@@ -245,7 +245,8 @@ pub(crate) fn sse_error_status(tag: &str) -> Option<u16> {
         "provider_overloaded" => 503,
         "provider_unavailable" => 502,
         "server_error" => 500,
-        "rate_limit_exceeded" | "tokens" => 429,
+        "rate_limit_exceeded" | "rate_limit_error" | "rate_limit" | "rate_limited"
+        | "too_many_requests" | "tokens" => 429,
         "request_too_large" => 413,
         "not_found_error" => 404,
         "permission_error" => 403,
@@ -486,8 +487,26 @@ impl KeyPool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_tool_input;
+    use super::{parse_tool_input, sse_error_status, SseErrorPayload};
+    use crate::retry::RetryKind;
     use serde_json::json;
+
+    #[test]
+    fn rate_limit_error_sse_frame_retries_instead_of_dying_as_a_400() {
+        // Radiance reports a model stopping/leaving its cards as an SSE
+        // `rate_limit_error` inside a 200. Unmapped, it fell back to 400,
+        // which retry_kind() treats as a body refusal and never retries.
+        assert_eq!(sse_error_status("rate_limit_error"), Some(429));
+        let payload: SseErrorPayload = serde_json::from_value(json!({
+            "error": {
+                "type": "rate_limit_error",
+                "message": "this model is stopping or leaving its cards; send the request again"
+            }
+        }))
+        .unwrap();
+        let e = payload.into_agent_error();
+        assert_eq!(e.retry_kind(), Some(RetryKind::RateLimit));
+    }
 
     #[test]
     fn parses_valid_json() {
