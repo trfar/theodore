@@ -2039,14 +2039,29 @@ impl<'t> EventLoop<'t> {
         focus: bool,
         reply_tx: oneshot::Sender<UiReply>,
     ) {
-        let inherits_model = transcript.model.is_none();
-        let open = match self.sessions[self.focused].app.session_from(transcript) {
+        let explicit_model = transcript.model.is_some();
+        let mut open = match self.sessions[self.focused].app.session_from(transcript) {
             Ok(open) => open,
             Err(e) => {
                 let _ = reply_tx.send(Err(e));
                 return;
             }
         };
+        if !explicit_model
+            && let Some((slug, _)) = open.session.model.split_once('/')
+            && let Some(default) = config::providers::ProvidersConfig::load_or_default()
+                .get(slug)
+                .and_then(|def| config::providers::default_model_spec(slug, Some(def)))
+            && default != open.session.model
+        {
+            // A new chat starts on the provider's configured default,
+            // re-read from `providers.toml`, not on whatever model the
+            // focused tab happens to be on: that one may be the stale model
+            // an old session in this directory was resumed with. With no
+            // default declared the inherited model stands, and a default
+            // that would not build falls back through `wait_for_slot` below.
+            open.session.set_model(default);
+        }
         if prompt.is_none() && !focus {
             let storage = self.ctx.storage.clone();
             self.stored_writes.spawn_blocking(move || {
@@ -2061,8 +2076,11 @@ impl<'t> EventLoop<'t> {
             focus,
             reply_tx,
         };
-        // An inherited model's slot is already built and sitting right here.
-        if inherits_model {
+        // A session on the focused tab's model reuses its already-built
+        // slot; anything else (an explicit model, or the provider default
+        // above) builds through `wait_for_slot`, which falls back and
+        // flashes if the spec would not build.
+        if created.open.session.model == self.sessions[self.focused].slot.load().model.spec() {
             let slot = self.sessions[self.focused].slot.load_full();
             self.show_created(created, slot, None);
         } else {

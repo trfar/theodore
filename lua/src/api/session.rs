@@ -785,7 +785,9 @@ fn headless_cwd(lua: &Lua) -> Result<String, String> {
 /// from nothing.
 ///
 /// Whatever the document leaves out is what a new tab would get: in the TUI
-/// the focused tab's project, model, mode, thinking and fast, under `project -p`
+/// the focused tab's project, mode, thinking and fast, and the `default_model`
+/// of the focused tab's provider from `providers.toml` (the focused tab's
+/// model when that provider declares none), under `project -p`
 /// `project -p` and sdk mode the project of the session they run, under ACP the
 /// directory project runs in. Outside the TUI no model is stored, so the session
 /// opens on the default model. A document with messages gets no permissions
@@ -824,8 +826,10 @@ fn headless_cwd(lua: &Lua) -> Result<String, String> {
 ///     to run.
 ///   `facts` (table) what `export` returns: the date, working directory,
 ///     model, instructions and hints the model was last told.
-///   `model` (string) model spec. Defaults to the focused tab's in the TUI,
-///     else the default model when the session opens.
+///   `model` (string) model spec. Defaults to the `default_model` of the
+///     focused tab's provider in `providers.toml` (the focused tab's model
+///     when that provider declares none), else the default model when the
+///     session opens.
 ///   `mode` (string) "build" or "plan".
 ///   `thinking` (string) spelled like the thinking setting.
 ///   `fast` (boolean) fast output mode, where the model supports it.

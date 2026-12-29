@@ -398,6 +398,22 @@ pub fn resolve_default_model(_slug: &str, def: Option<&ProviderDef>) -> Option<S
     def?.default_model.clone()
 }
 
+/// The provider's configured default as a qualified `slug/id` spec, ready for
+/// `Model::from_spec`. `default_model` in `providers.toml` is written as the
+/// bare model id, so it is qualified here; an already-qualified value passes
+/// through. `None` when the provider declares no default.
+pub fn default_model_spec(slug: &str, def: Option<&ProviderDef>) -> Option<String> {
+    let id = def?.default_model.as_deref()?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    Some(if id.contains('/') {
+        id.to_owned()
+    } else {
+        format!("{slug}/{id}")
+    })
+}
+
 /// The `top_p` configured for `slug`. Read with `load_or_default` so a
 /// mid-session typo in `providers.toml` degrades to the default instead of
 /// taking the process down.
