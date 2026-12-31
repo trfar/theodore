@@ -1,5 +1,6 @@
 mod cli;
 mod cmd;
+mod cp_events;
 mod interrupt;
 mod print;
 mod project_trust;

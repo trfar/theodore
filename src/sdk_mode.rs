@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use color_eyre::Result;
 use color_eyre::eyre::{Context, eyre};
@@ -39,6 +39,7 @@ use tokio::task::JoinHandle;
 use tracing::warn;
 
 use crate::cli::Cli;
+use crate::cp_events::{self, CpEvent};
 use crate::interrupt::Interrupt;
 use crate::subagent_tasks::{SubagentTasks, TaskMessage};
 
@@ -544,6 +545,50 @@ struct Shared {
     /// it, or the first event of a turn nobody prompted. Taken by the result.
     turn_start: Option<Instant>,
     permissions: Permissions,
+    /// CP side-channel envelope file (`--cp-events-file`), if requested.
+    cp_events: Option<std::path::PathBuf>,
+    /// How long a permission request may stay unanswered before it is
+    /// denied (`--decision-timeout`); `None` waits indefinitely.
+    decision_timeout: Option<Duration>,
+}
+
+/// Write one CP envelope event, if a side-channel file was requested.
+/// A failed write is logged, never fatal: stdout and the run stay pure.
+fn cp_emit(shared: &Shared, event: CpEvent) {
+    if let Some(path) = &shared.cp_events
+        && let Err(e) = cp_events::append_event(path, &event)
+    {
+        warn!(path = %path.display(), error = %e, "failed to append CP event");
+    }
+}
+
+/// Environment variables a CP spoke should have scrubbed before spawning
+/// `td`. Advisory only: SDK runs warn on stderr (stdout is the protocol)
+/// and continue, since a local provider may legitimately need one.
+const SENSITIVE_ENV: &[&str] = &[
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "SSH_AUTH_SOCK",
+];
+
+fn warn_on_sensitive_env() {
+    let present: Vec<&str> = SENSITIVE_ENV
+        .iter()
+        .copied()
+        .filter(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+        .collect();
+    if !present.is_empty() {
+        eprintln!(
+            "warning: sensitive environment present in SDK mode ({}); \
+             a Control Plane spoke should scrub these before spawning td",
+            present.join(", ")
+        );
+    }
 }
 
 /// Hands back the interrupt it ran under, for the caller to exit with once
@@ -565,6 +610,9 @@ pub async fn run(params: SdkParams) -> Result<Interrupt> {
         theodore_config,
     } = params;
     cli.warn_ignored_flags();
+    warn_on_sensitive_env();
+    let decision_timeout = cli.decision_timeout();
+    let cp_events_file = cli.cp_events_file.clone();
     let permission_mode = PermissionMode::resolve(cli.permission_mode.as_deref(), cli.yolo);
     let interrupt = Interrupt::install();
     let stop = interrupt.stop();
@@ -635,7 +683,13 @@ pub async fn run(params: SdkParams) -> Result<Interrupt> {
         permission_mode,
         turn_start: None,
         permissions: Permissions::new(handle.answer_tx.clone()),
+        cp_events: cp_events_file,
+        decision_timeout,
     }));
+    cp_emit(
+        &shared.lock().unwrap(),
+        CpEvent::running(handle.session_id.to_string()),
+    );
 
     let snapshot = HeadlessSnapshot::default();
     let shared_for_mode = Arc::clone(&shared);
@@ -1199,6 +1253,32 @@ impl EventPump {
                     return Ok(());
                 }
 
+                // CP side channel + bounded wait: a request the CP never
+                // answers is denied when the timeout fires, not parked on.
+                {
+                    let shared = self.shared.lock().unwrap();
+                    cp_emit(
+                        &shared,
+                        CpEvent::needs_decision(
+                            self.session_id.clone(),
+                            req_id.clone(),
+                            project_to_sdk_tool_name(&tool_name).to_string(),
+                        ),
+                    );
+                    if let Some(timeout) = shared.decision_timeout {
+                        let shared = Arc::clone(&self.shared);
+                        let req_id = req_id.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(timeout).await;
+                            let mut shared = shared.lock().unwrap();
+                            if shared.permissions.outstanding.contains_key(&req_id) {
+                                warn!(%req_id, "decision timeout: denying unanswered permission request");
+                                shared.permissions.resolve(&req_id, PermissionAnswer::Deny);
+                            }
+                        });
+                    }
+                }
+
                 self.writer
                     .emit(WireInner::ControlRequest(ControlRequestPayload {
                         request_id: req_id,
@@ -1226,11 +1306,26 @@ impl EventPump {
                     | DoneReason::Compact => RESULT_SUCCESS,
                 };
                 let result = mem::take(&mut self.result_text);
+                if subtype == RESULT_SUCCESS {
+                    cp_emit(
+                        &self.shared.lock().unwrap(),
+                        CpEvent::completed(self.session_id.clone(), None),
+                    );
+                } else {
+                    cp_emit(
+                        &self.shared.lock().unwrap(),
+                        CpEvent::error(self.session_id.clone(), "turn ended with error"),
+                    );
+                }
                 self.emit_turn_result(subtype, result, *num_turns, *usage)?;
             }
             AgentEvent::Error {
                 message, usage, ..
             } => {
+                cp_emit(
+                    &self.shared.lock().unwrap(),
+                    CpEvent::error(self.session_id.clone(), message.clone()),
+                );
                 self.emit_turn_result(RESULT_ERROR_DURING_EXECUTION, message.clone(), 0, *usage)?;
             }
         }

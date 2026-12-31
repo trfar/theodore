@@ -194,6 +194,17 @@ pub struct Cli {
     )]
     pub background_timeout: Option<u64>,
 
+    /// Seconds a permission `control_request` may stay unanswered in SDK
+    /// mode before it is denied. 0 waits indefinitely. Defaults to 300.
+    #[arg(long, value_name = "SECS")]
+    pub decision_timeout: Option<u64>,
+
+    /// Append a CP-facing JSONL event envelope (running / needs_decision /
+    /// completed / error) to this file in SDK mode. Stdout stays pure SDK
+    /// stream-json; the envelope is a side channel for the Control Plane.
+    #[arg(long, value_name = "PATH")]
+    pub cp_events_file: Option<PathBuf>,
+
     /// Permission prompt tool (accepted for compat, used in SDK mode)
     #[arg(long, hide = true)]
     pub permission_prompt_tool: Option<String>,
@@ -306,7 +317,7 @@ impl Cli {
     /// `--verbose` stay out, because SDK wrappers pass them on every
     /// path. `every_visible_flag_is_placed` makes each new flag pick a side,
     /// and the matrix in `site/docs/content/cli/_index.md` is a copy by hand.
-    fn scoped_flags(&self) -> [ScopedFlag; 5] {
+    fn scoped_flags(&self) -> [ScopedFlag; 7] {
         let host_prompt = self.host_prompt();
         [
             ScopedFlag {
@@ -334,6 +345,16 @@ impl Cli {
                 set: !self.images.is_empty(),
                 paths: &[RunPath::Print],
             },
+            ScopedFlag {
+                name: "decision-timeout",
+                set: self.decision_timeout.is_some(),
+                paths: &[RunPath::Sdk],
+            },
+            ScopedFlag {
+                name: "cp-events-file",
+                set: self.cp_events_file.is_some(),
+                paths: &[RunPath::Sdk],
+            },
         ]
     }
 
@@ -360,6 +381,17 @@ impl Cli {
         })
     }
 
+    /// How long an SDK permission request may go unanswered before it is
+    /// denied. `None` waits indefinitely (explicit `--decision-timeout 0`).
+    /// The default bounds CP runs so a mobile approval that never arrives
+    /// cannot park the agent forever.
+    pub fn decision_timeout(&self) -> Option<Duration> {
+        match self.decision_timeout {
+            Some(0) => None,
+            Some(secs) => Some(Duration::from_secs(secs)),
+            None => Some(Duration::from_secs(300)),
+        }
+    }
     /// `None` when background tasks are off. `-p` promises one answer. An SDK
     /// client reads each result as finished work, and no turn wakes while its
     /// stdin is open, so a turn that ends with tasks still out looks done

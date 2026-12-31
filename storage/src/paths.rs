@@ -221,22 +221,59 @@ fn state_logs(s: &impl BaseStrategy, fallback: &Path) -> (PathBuf, PathBuf) {
     (state, logs)
 }
 
+/// Environment overrides for the four directory roots. An explicit override
+/// wins over the XDG/HOME-derived layout, so a scrubbed spoke (or a test)
+/// can redirect Theodore's state without faking a whole home directory.
+/// Empty values count as unset.
+pub const ENV_CONFIG_DIR: &str = "THEODORE_CONFIG_DIR";
+pub const ENV_DATA_DIR: &str = "THEODORE_DATA_DIR";
+pub const ENV_STATE_DIR: &str = "THEODORE_STATE_DIR";
+pub const ENV_CACHE_DIR: &str = "THEODORE_CACHE_DIR";
+
+fn env_dir(get: impl Fn(&str) -> Option<String>, name: &str) -> Option<PathBuf> {
+    get(name)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn env_dir_from_process(name: &str) -> Option<PathBuf> {
+    env_dir(|k| std::env::var(k).ok(), name)
+}
+
+/// Logs live beside the state root, the same derivation `state_logs` uses
+/// for the XDG layout. An explicit state override keeps that relationship.
+fn logs_for_state(state: &Path) -> PathBuf {
+    state
+        .parent()
+        .map(|p| p.join("logs").join(APP_NAME))
+        .unwrap_or_else(|| state.join("logs"))
+}
+
 fn resolve() -> Option<Paths> {
     let s = etcetera::choose_base_strategy().ok()?;
-    let data = s.data_dir().join(APP_NAME);
-    let (state, logs) = state_logs(&s, &data);
+    let data = env_dir_from_process(ENV_DATA_DIR).unwrap_or_else(|| s.data_dir().join(APP_NAME));
+    let (state, logs) = match env_dir_from_process(ENV_STATE_DIR) {
+        Some(state) => {
+            let logs = logs_for_state(&state);
+            (state, logs)
+        }
+        None => state_logs(&s, &data),
+    };
     Some(Paths {
-        // The installer seeds ~/.config/theodore and the docs point there, so
-        // macOS uses it too instead of etcetera's ~/Library/Preferences.
-        config: if cfg!(target_os = "macos") {
-            s.home_dir().join(".config").join(APP_NAME)
-        } else {
-            s.config_dir().join(APP_NAME)
-        },
+        config: env_dir_from_process(ENV_CONFIG_DIR).unwrap_or_else(|| {
+            // The installer seeds ~/.config/theodore and the docs point there, so
+            // macOS uses it too instead of etcetera's ~/Library/Preferences.
+            if cfg!(target_os = "macos") {
+                s.home_dir().join(".config").join(APP_NAME)
+            } else {
+                s.config_dir().join(APP_NAME)
+            }
+        }),
         data,
         state,
         logs,
-        cache: s.cache_dir().join(APP_NAME),
+        cache: env_dir_from_process(ENV_CACHE_DIR).unwrap_or_else(|| s.cache_dir().join(APP_NAME)),
     })
 }
 
@@ -326,4 +363,32 @@ pub fn legacy_home_dir() -> Option<PathBuf> {
 pub fn find_config_path(name: &str) -> Option<PathBuf> {
     let path = config_dir().ok()?.join(name);
     path.exists().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_dir_ignores_empty_and_whitespace() {
+        let get = |k: &str| match k {
+            ENV_STATE_DIR => Some("  ".to_owned()),
+            ENV_CONFIG_DIR => Some("/srv/td/config".to_owned()),
+            _ => None,
+        };
+        assert_eq!(env_dir(get, ENV_STATE_DIR), None);
+        assert_eq!(
+            env_dir(get, ENV_CONFIG_DIR),
+            Some(PathBuf::from("/srv/td/config"))
+        );
+        assert_eq!(env_dir(get, ENV_CACHE_DIR), None);
+    }
+
+    #[test]
+    fn logs_for_state_sits_beside_state_root() {
+        assert_eq!(
+            logs_for_state(Path::new("/var/lib/td/state")),
+            PathBuf::from("/var/lib/td/logs/theodore")
+        );
+    }
 }
