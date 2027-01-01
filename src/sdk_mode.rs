@@ -19,7 +19,7 @@ use agent::headless::{self, BackgroundMode, InteractiveHandle, InteractiveParams
 use agent::permissions::{PermissionAnswer, PluginRuleStore, TaggedAnswer};
 use agent::prompt::ResolvedPrompts;
 use agent::session::Resumed;
-use agent::tools::QUESTION_TOOL_NAME;
+
 use agent::{
     AgentConfig, AgentEvent, AgentInput, AgentMode, DoneReason, Envelope, InputSource,
     PermissionsConfig, SessionEndReason, SessionEvents, SteerKind,
@@ -529,6 +529,13 @@ impl Permissions {
         }
     }
 
+    /// Sends a free-text answer for a `QuestionRequest` ask.
+    fn answer_text(&mut self, request_id: &str, text: &str) {
+        if let Some((ask_id, answer_tx)) = self.outstanding.remove(request_id) {
+            let _ = answer_tx.send(format!("{ask_id}\u{1f}Q:{text}"));
+        }
+    }
+
     /// No further answers can arrive. Idempotent.
     fn close(&mut self) {
         self.answerable = false;
@@ -627,7 +634,7 @@ pub async fn run(params: SdkParams) -> Result<Interrupt> {
         permissions_config,
         timeouts,
         prompt_slots: Arc::new(prompt_slots),
-        excluded_tools: vec![QUESTION_TOOL_NAME],
+        excluded_tools: vec![],
         initial_wd: cwd.clone(),
         resumed,
         claim,
@@ -790,8 +797,15 @@ pub async fn run(params: SdkParams) -> Result<Interrupt> {
                 };
                 let data = cr.response;
                 if let Some(req_id) = data.get("request_id").and_then(Value::as_str) {
-                    let answer = decode_permission_response(&data);
-                    shared.lock().unwrap().permissions.resolve(req_id, answer);
+                    if let Some(text) = data.get("text").and_then(Value::as_str) {
+                        shared.lock().unwrap().permissions.answer_text(req_id, text);
+                    } else if let Some(answers) = data.get("answers").and_then(Value::as_array) {
+                        let text = answers.iter().filter_map(|a| a.as_str()).collect::<Vec<_>>().join("\n");
+                        shared.lock().unwrap().permissions.answer_text(req_id, &text);
+                    } else {
+                        let answer = decode_permission_response(&data);
+                        shared.lock().unwrap().permissions.resolve(req_id, answer);
+                    }
                 }
             }
             "control_cancel_request" => {
@@ -1289,6 +1303,39 @@ impl EventPump {
                             tool_use_id: Some(id.clone()),
                         },
                     }))?;
+            }
+            AgentEvent::QuestionRequest { id, questions } => {
+                let answer_tx = self.shared.lock().unwrap().permissions.answer_tx.clone();
+                self.request_counter += 1;
+                let req_id = format!("req_{}", self.request_counter);
+                if !self.shared.lock().unwrap().permissions.ask(req_id.clone(), id.clone(), answer_tx) {
+                    return Ok(());
+                }
+                {
+                    let shared = self.shared.lock().unwrap();
+                    cp_emit(&shared, CpEvent::needs_question(self.session_id.clone(), req_id.clone(), questions.clone()));
+                    if let Some(timeout) = shared.decision_timeout {
+                        let shared = Arc::clone(&self.shared);
+                        let req_id = req_id.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(timeout).await;
+                            let mut shared = shared.lock().unwrap();
+                            if shared.permissions.outstanding.contains_key(&req_id) {
+                                warn!(%req_id, "decision timeout: answering unanswered question");
+                                shared.permissions.answer_text(&req_id, "(no answer; timed out)");
+                            }
+                        });
+                    }
+                }
+                self.writer.emit(WireInner::ControlRequest(ControlRequestPayload {
+                    request_id: req_id,
+                    request: ControlRequestInner {
+                        subtype: "ask_user_question",
+                        tool_name: Some("Question".into()),
+                        input: Some(serde_json::json!({ "questions": questions })),
+                        tool_use_id: Some(id.clone()),
+                    },
+                }))?;
             }
             AgentEvent::Done {
                 usage,

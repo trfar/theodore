@@ -758,6 +758,33 @@ async fn run_inner(
     hook: Option<&Hook<'_>>,
 ) -> Ran {
     let name = resolved.name;
+    // Headless/SDK: the question tool parks on the user-response channel
+    // instead of opening a UI form. The TUI (no channel) uses the Lua form.
+    if name == crate::tools::QUESTION_TOOL_NAME
+        && let Some(rx) = ctx.user_response_rx.as_ref()
+    {
+        let _ = ctx.event_tx.send(AgentEvent::QuestionRequest {
+            id: id.clone(),
+            questions: input.get("questions").cloned().unwrap_or(serde_json::Value::Null),
+        });
+        let mut rx = rx.lock().await;
+        let answer = ctx.cancel.race(rx.recv()).await;
+        let text = match answer {
+            Ok(Some(raw)) => raw
+                .split_once('\u{1f}')
+                .and_then(|(ask, payload)| if ask == id { Some(payload) } else { None })
+                .and_then(|payload| payload.strip_prefix("Q:").map(str::to_string))
+                .unwrap_or_else(|| "(question dismissed by user)".to_string()),
+            _ => "(question dismissed by user)".to_string(),
+        };
+        return ToolDoneEvent::new(
+            id,
+            Arc::from(name),
+            ToolOutput::Plain(format!("User answered:\n{text}").into()),
+            false,
+        )
+        .into();
+    }
     if let (Some(_), Route::Local(_)) = (ask, &resolved.route)
         && let Err(e) = gate_on_input(ctx, &ToolKey::native(name), &id, input, ask, None).await
     {

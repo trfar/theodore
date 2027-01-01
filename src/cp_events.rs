@@ -35,6 +35,10 @@ pub enum CpEvent {
         request_id: String,
         tool: String,
         options: &'static [&'static str],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        questions: Option<serde_json::Value>,
     },
     Completed {
         ts: u64,
@@ -67,6 +71,24 @@ impl CpEvent {
             request_id: request_id.into(),
             tool: tool.into(),
             options: DECISION_OPTIONS,
+            kind: Some("permission"),
+            questions: None,
+        }
+    }
+
+    pub fn needs_question(
+        session_id: impl Into<String>,
+        request_id: impl Into<String>,
+        questions: serde_json::Value,
+    ) -> Self {
+        Self::NeedsDecision {
+            ts: now_millis(),
+            session_id: session_id.into(),
+            request_id: request_id.into(),
+            tool: "Question".into(),
+            options: &[],
+            kind: Some("question"),
+            questions: Some(questions),
         }
     }
 

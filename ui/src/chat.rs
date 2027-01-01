@@ -274,6 +274,7 @@ impl Chat {
             // The App takes these before they reach a chat.
             AgentEvent::QueueItemConsumed { .. }
             | AgentEvent::PermissionRequest { .. }
+            | AgentEvent::QuestionRequest { .. }
             | AgentEvent::AuthRequired
             | AgentEvent::Retry { .. } => {}
             AgentEvent::QueueDrained => {}

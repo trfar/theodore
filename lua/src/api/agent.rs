@@ -506,6 +506,9 @@ fn unattended_answer(event: &AgentEvent) -> Option<String> {
         AgentEvent::PermissionRequest { id, .. } => {
             Some(TaggedAnswer::new(id, PermissionAnswer::Unattended).encode())
         }
+        AgentEvent::QuestionRequest { id, .. } => {
+            Some(format!("{id}\u{1f}Q:(no answer available)"))
+        }
         AgentEvent::AuthRequired => Some(String::new()),
         _ => None,
     }

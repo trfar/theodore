@@ -789,6 +789,12 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// A headless/SDK `question` tool call waiting on the user. Only emitted
+    /// when a user-response channel exists; the TUI answers it itself.
+    QuestionRequest {
+        id: String,
+        questions: serde_json::Value,
+    },
     /// A `permission.prompt` layer allowed a call that would have prompted.
     /// The prompt is where the user learns what the agent is about to do, so
     /// a frontend marks the row instead. `id` is the closest row the user can

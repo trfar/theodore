@@ -421,6 +421,7 @@ pub async fn run(params: PrintParams) -> Result<(Interrupt, bool)> {
             | AgentEvent::AuthRequired
             | AgentEvent::AllowedByPlugin { .. }
             | AgentEvent::PermissionRequest { .. }
+            | AgentEvent::QuestionRequest { .. }
             | AgentEvent::SubagentHistory { .. }
             | AgentEvent::ToolSnapshot { .. }
             | AgentEvent::ToolHeaderSnapshot { .. }
