@@ -18,7 +18,7 @@ const LIST_ITEMS: usize = 150;
 const NESTED_EVERY: usize = 5;
 const QUOTE_LINES: usize = 150;
 const SAMPLES: usize = 20;
-const PREFIX: &str = "project> ";
+const PREFIX: &str = "Theodore> ";
 
 fn section(i: usize) -> String {
     format!(

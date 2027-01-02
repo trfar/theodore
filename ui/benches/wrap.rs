@@ -25,7 +25,7 @@ fn corpus() -> Vec<Line<'static>> {
     (0..LINE_COUNT)
         .map(|i| match i % 4 {
             0 => Line::from(vec![
-                Span::styled("project> ", Style::default().cyan()),
+                Span::styled("Theodore> ", Style::default().cyan()),
                 Span::raw(PROSE[i % PROSE.len()].to_string()),
                 Span::styled(" [done]", Style::default().green()),
             ]),
