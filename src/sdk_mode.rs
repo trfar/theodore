@@ -959,6 +959,11 @@ async fn handle_control_request(
                 ),
             }
         }
+        "compact" => {
+            let guidance = cr.request.extra.get("instructions").and_then(Value::as_str).map(str::to_string);
+            let _ = handle.input_tx.send(agent::headless::SessionInput::Compact(guidance));
+            writer.emit_control_response(&cr.request_id, ok, None)
+        }
         other => writer.emit_control_response(
             &cr.request_id,
             None,
